@@ -34,6 +34,7 @@ public partial class OverlayWindow : Window
     {
         InitializeComponent();
         _renderer = renderer;
+        ApplyDockGeometry();
 
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;

@@ -385,6 +385,8 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     public void Render(SKCanvas canvas, float width, float height)
     {
         canvas.Clear(SKColors.Transparent);
+        if (width < 20f || height < 20f) return;
+
         var pal = WavePalettes.Lerp(
             WavePalettes.Get(Palette, dark: false),
             WavePalettes.Get(Palette, dark: true),
@@ -702,10 +704,12 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         // 休眠态优雅收敛在中段 ~50% 高度（彻底避开右上角关闭按钮，且与 HTML 黄金长宽比一致）；
         // 展开时像水波一样顺滑向两端延展至 ~88% 容纳 6 个焦点节点
         var spanFraction = 0.50f + 0.38f * Math.Clamp(exp, 0f, 1f);
-        var centerPx = Dock == DockEdge.Right
-            ? Math.Clamp(height * 0.52f, RightTopSafeZone + axisLen * spanFraction * 0.5f, height - RightBottomSafeZone - axisLen * spanFraction * 0.5f)
-            : axisLen * 0.5f;
         var spanPx = axisLen * spanFraction;
+        var minCenter = RightTopSafeZone + spanPx * 0.5f;
+        var maxCenter = height - RightBottomSafeZone - spanPx * 0.5f;
+        var centerPx = Dock == DockEdge.Right && minCenter < maxCenter
+            ? Math.Clamp(height * 0.52f, minCenter, maxCenter)
+            : axisLen * 0.5f;
         var startPx = Math.Max(Dock == DockEdge.Right ? RightTopSafeZone * (1f - Math.Clamp(exp, 0f, 1f)) : 0f, centerPx - spanPx * 0.5f);
         var endPx = Math.Min(axisLen, startPx + spanPx);
         var actualSpan = Math.Max(1f, endPx - startPx);
