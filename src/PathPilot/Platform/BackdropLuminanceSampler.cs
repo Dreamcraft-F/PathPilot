@@ -109,28 +109,33 @@ public sealed class BackdropLuminanceSampler
     {
         RgbToHsl(r / 255f, g / 255f, b / 255f, out var h, out var s, out _);
 
-        // 铁律 1：保留彩色/暗色背景的同色系折射；若背景是纯白/极淡中性灰 (lum>0.82 且 s<0.08)，
-        // 注入一丝极克制的冷钛银蓝微色偏 (212°, S=18%)，避免纯白背景上出现沉闷的“水泥灰”感。
+        // 铁律 1：彩色/暗色保留同色系折射；纯白/极浅中性背景注入通透的冷钛冰蓝微色偏 (210°, S=26%) 告别灰暗感
         float refractedS;
-        if (lum > 0.80f && s < 0.08f)
+        if (lum > 0.78f && s < 0.10f)
         {
+            h = 210f / 360f;
+            refractedS = 0.26f;
+        }
+        else if (lum < 0.25f && s < 0.10f)
+        {
+            // 纯暗/深灰 IDE 背景同样带极微弱冷月银蓝，比死灰更通透高级
             h = 212f / 360f;
-            refractedS = 0.18f;
+            refractedS = 0.16f;
         }
         else
         {
-            refractedS = MathF.Min(s * 0.58f, 0.28f);
+            refractedS = MathF.Min(s * 0.62f, 0.30f);
         }
 
-        // 铁律 2：暗色/彩色背景保留珍珠月光高明度 (84%..93%)；纯白亮底适度提轻至通透冰银 (50%..56%)
-        var darkWeight = 1f - SmoothStep(0.46f, 0.68f, lum);
-        var darkL = 0.85f + (1f - Math.Clamp(lum, 0f, 1f)) * 0.08f;
-        var lightL = 0.56f - Math.Clamp(lum - 0.65f, 0f, 0.35f) * 0.12f;
+        // 铁律 2：显著提亮清澈度——暗/彩底呈清亮珍珠月光 (90%..97%)，纯白亮底呈通透轻盈冰蓝银 (58%..64%)
+        var darkWeight = 1f - SmoothStep(0.48f, 0.70f, lum);
+        var darkL = 0.90f + (1f - Math.Clamp(lum, 0f, 1f)) * 0.07f;
+        var lightL = 0.64f - Math.Clamp(lum - 0.68f, 0f, 0.32f) * 0.12f;
         var refractedL = lightL + (darkL - lightL) * darkWeight;
 
-        var alpha0 = (byte)(156 + 56 * darkWeight);
-        var alpha1 = (byte)(72 + 30 * darkWeight);
-        var alphaG = (byte)(44 + 48 * darkWeight);
+        var alpha0 = (byte)(180 + 56 * darkWeight);
+        var alpha1 = (byte)(86 + 38 * darkWeight);
+        var alphaG = (byte)(52 + 64 * darkWeight);
 
         HslToRgb(h, refractedS, refractedL, out var rr, out var gg, out var bb);
         c0 = new SKColor(rr, gg, bb, alpha0);

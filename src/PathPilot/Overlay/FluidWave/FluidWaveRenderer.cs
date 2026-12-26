@@ -689,26 +689,26 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
     private void DrawAmbientAura(SKCanvas canvas, WavePalette pal, float exp, float width, float height)
     {
-        // 统一恒定的无边界局部空气柔雾（不随悬停不同节点忽大忽小），且在顶部安全区自然淡出，绝不糊白右上角关闭按钮
+        // 统一恒定的无边界局部空气柔雾（不随悬停不同节点变化），显式重置 Color = White 杜绝跨帧 Alpha 污染
         var f = Math.Min(1f, exp);
         _reusePaint.Style = SKPaintStyle.Fill;
+        _reusePaint.Color = SKColors.White;
 
         if (Dock == DockEdge.Bottom)
         {
             var band = Math.Min(height, 215f);
             using var shader = SKShader.CreateLinearGradient(
                 new SKPoint(0, height - band), new SKPoint(0, height),
-                new[] { pal.AuraBase.WithAlpha(0), pal.AuraBase.WithAlpha((byte)(128 * f)), pal.AuraBase.WithAlpha((byte)(224 * f)) },
+                new[] { pal.AuraBase.WithAlpha(0), pal.AuraBase.WithAlpha((byte)(108 * f)), pal.AuraBase.WithAlpha((byte)(186 * f)) },
                 new[] { 0f, 0.48f, 1f }, SKShaderTileMode.Clamp);
             _reusePaint.Shader = shader;
             canvas.DrawRect(0, height - band, width, band, _reusePaint);
         }
         else
         {
-            // 使用椭圆形径向空气柔雾覆盖中段节点区域：左右柔和消散、上下自然淡出（绝不盖住右上角 — □ ×）
             var cx = Dock == DockEdge.Right ? width + 20f : -20f;
             var cy = height * 0.54f;
-            var rx = Math.Min(width, 390f);
+            var rx = Math.Min(width, 380f);
             var ry = Math.Max(220f, height * 0.46f);
 
             canvas.Save();
@@ -719,9 +719,9 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                 rx,
                 new[]
                 {
-                    pal.AuraBase.WithAlpha((byte)(226 * f)),
-                    pal.AuraBase.WithAlpha((byte)(172 * f)),
-                    pal.AuraBase.WithAlpha((byte)(68 * f)),
+                    pal.AuraBase.WithAlpha((byte)(185 * f)),
+                    pal.AuraBase.WithAlpha((byte)(132 * f)),
+                    pal.AuraBase.WithAlpha((byte)(48 * f)),
                     pal.AuraBase.WithAlpha(0)
                 },
                 new[] { 0f, 0.42f, 0.74f, 1f },
@@ -871,14 +871,16 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             if (layer == 0)
             {
                 using var glowShader = CreateWaveGlowShader(gradStart, gradEnd, pal);
+                _waveGlowPaint.Color = SKColors.White;
                 _waveGlowPaint.Shader = glowShader;
                 canvas.DrawPath(_wavePath, _waveGlowPaint);
                 _waveGlowPaint.Shader = null;
             }
 
             using var strokeGrad = CreateWaveSegmentShader(gradStart, gradEnd, layer, pal);
+            _reuseStrokePaint.Color = SKColors.White; // 必须重置 Alpha=255，防止被上一帧脉冲/下划线污染导致光波突然变淡或闪烁
             _reuseStrokePaint.Shader = strokeGrad;
-            _reuseStrokePaint.StrokeWidth = layer == 0 ? (1.7f + exp * 0.35f) : (1.1f - layer * 0.15f);
+            _reuseStrokePaint.StrokeWidth = layer == 0 ? (1.75f + exp * 0.35f) : (1.15f - layer * 0.15f);
             canvas.DrawPath(_wavePath, _reuseStrokePaint);
             _reuseStrokePaint.Shader = null;
 
@@ -886,9 +888,11 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             if (layer == 0)
             {
                 var fogCol = _useAdaptiveGradient && _adaptiveInitialized
-                    ? WithAlphaFactor(_curSeg1[3], 0.55f)
+                    ? WithAlphaFactor(_curSeg1[3], 0.50f)
                     : pal.Line2;
 
+                _reusePaint.Style = SKPaintStyle.Fill;
+                _reusePaint.Color = SKColors.White;
                 if (Dock == DockEdge.Bottom)
                 {
                     _wavePath.LineTo(endPx, height);
@@ -897,7 +901,6 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                     using var fillShader = SKShader.CreateLinearGradient(
                         new SKPoint(0, height - inward - 22f), new SKPoint(0, height),
                         new[] { fogCol, fogCol.WithAlpha(0) }, null, SKShaderTileMode.Clamp);
-                    _reusePaint.Style = SKPaintStyle.Fill;
                     _reusePaint.Shader = fillShader;
                     canvas.DrawPath(_wavePath, _reusePaint);
                     _reusePaint.Shader = null;
@@ -910,7 +913,6 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                     using var fillShader = SKShader.CreateLinearGradient(
                         new SKPoint(width - inward - 22f, 0), new SKPoint(width, 0),
                         new[] { fogCol, fogCol.WithAlpha(0) }, null, SKShaderTileMode.Clamp);
-                    _reusePaint.Style = SKPaintStyle.Fill;
                     _reusePaint.Shader = fillShader;
                     canvas.DrawPath(_wavePath, _reusePaint);
                     _reusePaint.Shader = null;
@@ -923,7 +925,6 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                     using var fillShader = SKShader.CreateLinearGradient(
                         new SKPoint(inward + 22f, 0), new SKPoint(0, 0),
                         new[] { fogCol, fogCol.WithAlpha(0) }, null, SKShaderTileMode.Clamp);
-                    _reusePaint.Style = SKPaintStyle.Fill;
                     _reusePaint.Shader = fillShader;
                     canvas.DrawPath(_wavePath, _reusePaint);
                     _reusePaint.Shader = null;
@@ -1181,6 +1182,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             }
 
             using var shader = SKShader.CreateLinearGradient(rootPt, tip, gradColors, gradPos, SKShaderTileMode.Clamp);
+            _reuseStrokePaint.Color = SKColors.White;
             _reuseStrokePaint.Shader = shader;
             _reuseStrokePaint.StrokeWidth = isHov ? 1.05f : 0.8f;
             canvas.DrawPath(_wavePath, _reuseStrokePaint);
