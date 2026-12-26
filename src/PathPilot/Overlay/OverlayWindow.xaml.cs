@@ -11,8 +11,8 @@ namespace PathPilot.Overlay;
 
 public partial class OverlayWindow : Window
 {
-    private const double RightDockBandWidth = 500;
-    private const double BottomDockBandHeight = 300;
+    private const double RightDockBandWidth = 580;
+    private const double BottomDockBandHeight = 310;
 
     private readonly IOverlayRenderer _renderer;
     private readonly BackdropLuminanceSampler _backdropSampler = new();

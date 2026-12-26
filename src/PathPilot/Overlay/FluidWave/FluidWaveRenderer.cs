@@ -91,6 +91,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     private readonly Spring _crestSpring = new() { Val = 300f, Target = 300f };
     private readonly Spring _crestAmpSpring = new();
     private readonly Spring _scrollSpring = new();
+    private readonly Spring _auraReachSpring = new() { Val = 230f, Target = 230f }; // 随当前展开路径/支脉真实长度平滑自适应伸展的光晕范围
 
     // 7 段实时背景折射颜色（当前值与目标值平滑液态插值）
     private bool _useAdaptiveGradient;
@@ -136,6 +137,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         MathF.Abs(_expandSpring.Target - _expandSpring.Val) > 0.008f ||
         MathF.Abs(_expandSpring.Vel) > 0.03f ||
         MathF.Abs(_scrollSpring.Target - _scrollSpring.Val) > 0.008f ||
+        MathF.Abs(_auraReachSpring.Target - _auraReachSpring.Val) > 1.5f ||
         MathF.Abs((IsDarkTheme ? 1f : 0f) - _darkFactor) > 0.01f;
 
     public FluidWaveRenderer()
@@ -344,9 +346,10 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     }
 
     /// <summary>
-    /// 零滚动条冲突核心：
-    /// 休眠态 100% 返回 false (HTTRANSPARENT)，点击和拖动浏览器/IDE右侧滚动条完全不受影响！
-    /// 只有当光标贴边 <=5px 且未按下左键轻驻 100ms 唤醒展开后，才接管交互区域。
+    /// 选择性鼠标穿透核心：
+    /// - 休眠态：100% 全穿透（零滚动条冲突）；
+    /// - 展开态：整个「光波主轴 + 当前支脉/面包屑的完整包围盒（含行间空隙与光丝区）」全部关闭穿透，
+    ///   防止鼠标在支脉范围内移动时穿透误触或点亮底层窗口背景！
     /// </summary>
     public bool IsPointInteractive(float x, float y, float width, float height)
     {
@@ -364,22 +367,36 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             };
         }
 
-        // 展开态：先检查精确支脉/面包屑热区
-        foreach (var hr in _activeHitRects)
+        // 展开态 1：若当前有展开支脉/面包屑，用整体连续包围盒彻底罩住（包括行间空隙与光丝桥接区），绝不漏穿透到底层！
+        if (_activeKey != null && _activeHitRects.Count > 0)
         {
-            if (x >= hr.X - 18f && x <= hr.X + hr.W + 18f &&
-                y >= hr.Y - 12f && y <= hr.Y + hr.H + 12f)
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minY = float.MaxValue, maxY = float.MinValue;
+            foreach (var hr in _activeHitRects)
+            {
+                minX = Math.Min(minX, hr.X - 32f);
+                maxX = Math.Max(maxX, hr.X + hr.W + 32f);
+                minY = Math.Min(minY, hr.Y - 24f);
+                maxY = Math.Max(maxY, hr.Y + hr.H + 24f);
+            }
+
+            // 将包围盒一路延展衔接到停靠边缘，把光丝过渡区与主节点完全连成一整块实心防穿透区
+            if (Dock == DockEdge.Right) maxX = width;
+            else if (Dock == DockEdge.Left) minX = 0f;
+            else maxY = height;
+
+            if (x >= minX && x <= maxX && y >= minY && y <= maxY)
             {
                 return true;
             }
         }
 
-        var hasBranch = _activeKey != null;
+        // 展开态 2：主光波与节点轴线区
         return Dock switch
         {
-            DockEdge.Right => x >= width - (hasBranch ? Math.Min(width, 470f) : 190f),
-            DockEdge.Left => x <= (hasBranch ? Math.Min(width, 470f) : 190f),
-            _ => y >= height - (hasBranch ? Math.Min(height, 280f) : 140f)
+            DockEdge.Right => x >= width - 195f,
+            DockEdge.Left => x <= 195f,
+            _ => y >= height - 145f
         };
     }
 
@@ -410,6 +427,10 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         _crestAmpSpring.Step(110f, 13f, dt);
         _scrollSpring.Step(150f, 17f, dt);
 
+        // 根据当前展开支脉/面包屑的实际文字边界动态计算光晕伸展目标，平滑跟随路径长度
+        _auraReachSpring.Target = ComputeDesiredAuraReach(width, height);
+        _auraReachSpring.Step(110f, 16f, dt);
+
         _lastLayout = ComputeNodeLayout(width, height);
         UpdateInteraction(_lastLayout, width, height, dt);
 
@@ -422,6 +443,35 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         }
 
         if (_whisperAlpha > 0f) _whisperAlpha = Math.Max(0f, _whisperAlpha - dt * 0.72f);
+    }
+
+    private float ComputeDesiredAuraReach(float width, float height)
+    {
+        if (Dock == DockEdge.Bottom)
+        {
+            if (_activeKey != null && _activeHitRects.Count > 0)
+            {
+                var topMost = _activeHitRects.Min(h => h.Y);
+                return Math.Clamp(height - topMost + 64f, 175f, height);
+            }
+            return 165f;
+        }
+
+        // 左/右侧停靠：无支脉展开时轻巧 230px；有支脉/面包屑时自动延展包住最远端文字 + 72px 柔和羽化边距
+        if (_activeKey != null && _activeHitRects.Count > 0)
+        {
+            if (Dock == DockEdge.Right)
+            {
+                var leftMost = _activeHitRects.Min(h => h.X);
+                return Math.Clamp(width - leftMost + 78f, 240f, width);
+            }
+            else
+            {
+                var rightMost = _activeHitRects.Max(h => h.X + h.W);
+                return Math.Clamp(rightMost + 78f, 240f, width);
+            }
+        }
+        return 230f;
     }
 
     public void Render(SKCanvas canvas, float width, float height)
@@ -517,15 +567,10 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         }
         else if (isExpanded)
         {
-            // 已展开状态：在光波/支脉展开区域内顺滑保持展开（此时不限制右上角）
+            // 已展开状态：在光波主轴或已展开支脉完整包围盒内顺滑保持展开（不再受固定 480px 限制）
             if (_mouseInside || _draggingFile)
             {
-                shouldStayOpen = Dock switch
-                {
-                    DockEdge.Right => _mouseX >= width - (hasOpenBranch ? Math.Min(width, 480f) : 200f) && _mouseX <= width + 4f && _mouseY >= 0 && _mouseY <= height,
-                    DockEdge.Left => _mouseX <= (hasOpenBranch ? Math.Min(width, 480f) : 200f) && _mouseX >= -4f && _mouseY >= 0 && _mouseY <= height,
-                    _ => _mouseY >= height - (hasOpenBranch ? Math.Min(height, 285f) : 150f) && _mouseY <= height + 4f && _mouseX >= 0 && _mouseX <= width
-                };
+                shouldStayOpen = IsPointInteractive(_mouseX, _mouseY, width, height);
             }
             if (!shouldStayOpen) _edgeDwellSeconds = 0f;
         }
@@ -689,14 +734,14 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
     private void DrawAmbientAura(SKCanvas canvas, WavePalette pal, float exp, float width, float height)
     {
-        // 统一恒定的无边界局部空气柔雾（不随悬停不同节点变化），显式重置 Color = White 杜绝跨帧 Alpha 污染
+        // 光晕范围随当前路径/支脉实际长度经弹簧平滑自适应伸展，显式重置 Color = White 杜绝跨帧 Alpha 污染
         var f = Math.Min(1f, exp);
         _reusePaint.Style = SKPaintStyle.Fill;
         _reusePaint.Color = SKColors.White;
 
         if (Dock == DockEdge.Bottom)
         {
-            var band = Math.Min(height, 215f);
+            var band = Math.Clamp(_auraReachSpring.Val, 155f, height);
             using var shader = SKShader.CreateLinearGradient(
                 new SKPoint(0, height - band), new SKPoint(0, height),
                 new[] { pal.AuraBase.WithAlpha(0), pal.AuraBase.WithAlpha((byte)(108 * f)), pal.AuraBase.WithAlpha((byte)(186 * f)) },
@@ -706,9 +751,9 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         }
         else
         {
-            var cx = Dock == DockEdge.Right ? width + 20f : -20f;
+            var cx = Dock == DockEdge.Right ? width + 24f : -24f;
             var cy = height * 0.54f;
-            var rx = Math.Min(width, 380f);
+            var rx = Math.Clamp(_auraReachSpring.Val + 24f, 230f, width + 24f);
             var ry = Math.Max(220f, height * 0.46f);
 
             canvas.Save();
@@ -724,7 +769,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                     pal.AuraBase.WithAlpha((byte)(48 * f)),
                     pal.AuraBase.WithAlpha(0)
                 },
-                new[] { 0f, 0.42f, 0.74f, 1f },
+                new[] { 0f, 0.44f, 0.76f, 1f },
                 SKShaderTileMode.Clamp);
             _reusePaint.Shader = shader;
             canvas.DrawCircle(0, 0, rx, _reusePaint);
