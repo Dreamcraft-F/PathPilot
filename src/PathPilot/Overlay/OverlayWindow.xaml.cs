@@ -15,10 +15,15 @@ public partial class OverlayWindow : Window
     private const double BottomDockBandHeight = 300;
 
     private readonly IOverlayRenderer _renderer;
+    private readonly BackdropLuminanceSampler _backdropSampler = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private double _lastSeconds;
+    private double _lastIdlePaintSeconds;
+    private double _lastBackdropSampleSeconds = -10;
     private bool _isDraggingFile;
     private HwndSource? _hwndSource;
+
+    public bool AutoAdaptiveTheme { get; set; } = true;
 
     public event Action<string>? PathJumpRequested;
     public event Action<WaveNode>? FavoriteToggleRequested;
@@ -146,9 +151,33 @@ public partial class OverlayWindow : Window
             }
         }
 
+        // 每 350ms 极轻量采样一次停靠边内侧真实背景亮度（避开光波本身），自动平滑切换暗底月白 / 亮底墨灰
+        if (AutoAdaptiveTheme && !_renderer.IsExpanded && now - _lastBackdropSampleSeconds >= 0.35 && ActualWidth > 1 && ActualHeight > 1)
+        {
+            _lastBackdropSampleSeconds = now;
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var physLeft = (int)(Left * dpi.DpiScaleX);
+            var physTop = (int)(Top * dpi.DpiScaleY);
+            var physW = (int)(ActualWidth * dpi.DpiScaleX);
+            var physH = (int)(ActualHeight * dpi.DpiScaleY);
+            var lum = _backdropSampler.SampleEdgeLuminance(_renderer.Dock == DockEdge.Right, physLeft, physTop, physW, physH);
+
+            // 带迟滞阈值（<0.52 切暗底月白光波，>0.62 切亮底银灰光波），避免彩霞/渐变壁纸边缘反复闪烁
+            if (lum < 0.52f && !_renderer.IsDarkTheme)
+                _renderer.IsDarkTheme = true;
+            else if (lum > 0.62f && _renderer.IsDarkTheme)
+                _renderer.IsDarkTheme = false;
+        }
+
         _renderer.Step(dt, (float)ActualWidth, (float)ActualHeight);
         Cursor = _renderer.WantsPointerCursor ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow;
-        SkiaCanvas.InvalidateVisual();
+
+        // 展开/交互/涟漪/变色过渡期满帧 60fps；完全休眠呼吸时降至 ~25fps 降低 CPU 与内存压力
+        if (_renderer.IsExpanded || _renderer.IsCursorInWaveArea || _renderer.HasActiveAnimation || now - _lastIdlePaintSeconds >= 0.04)
+        {
+            _lastIdlePaintSeconds = now;
+            SkiaCanvas.InvalidateVisual();
+        }
     }
 
     private void OnPaintSurface(object? sender, SKPaintSurfaceEventArgs e)

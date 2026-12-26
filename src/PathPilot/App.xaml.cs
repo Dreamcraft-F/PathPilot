@@ -24,12 +24,21 @@ public partial class App : System.Windows.Application
 
     private readonly LocalLcaClusterer _clusterer = new();
     private readonly List<PathRecord> _records = new();
-    private ThemePreference _themePref = ThemePreference.FollowSystem;
+    private ThemePreference _themePref = ThemePreference.AutoAdaptive;
     private int _branchDemoIdx;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        DispatcherUnhandledException += (_, exArgs) =>
+        {
+            LogCrash("DispatcherUnhandledException", exArgs.Exception);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, exArgs) =>
+        {
+            if (exArgs.ExceptionObject is Exception ex) LogCrash("UnhandledException", ex);
+        };
 
         _singleInstanceMutex = new Mutex(true, MutexName, out var createdNew);
         if (!createdNew)
@@ -122,14 +131,18 @@ public partial class App : System.Windows.Application
     {
         if (Directory.Exists(path))
         {
-            try
+            // 放到后台线程异步拉起资源管理器，绝不阻塞 WPF 主渲染线程导致点击涟漪动画卡顿
+            _ = Task.Run(() =>
             {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
-            }
-            catch (Exception ex)
-            {
-                _renderer?.ShowWhisper($"打开失败：{ex.Message}");
-            }
+                try
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.BeginInvoke(() => _renderer?.ShowWhisper($"打开失败：{ex.Message}"));
+                }
+            });
         }
         else
         {
@@ -175,10 +188,11 @@ public partial class App : System.Windows.Application
 
         // 主题模式
         var themeMenu = new WinForms.ToolStripMenuItem("主题适配");
-        var themeAuto = new WinForms.ToolStripMenuItem("跟随 Windows 系统", null, (_, _) => SwitchTheme(ThemePreference.FollowSystem)) { Checked = true };
+        var themeAdaptive = new WinForms.ToolStripMenuItem("智能随屏幕背景自适应（推荐）", null, (_, _) => SwitchTheme(ThemePreference.AutoAdaptive)) { Checked = true };
+        var themeAuto = new WinForms.ToolStripMenuItem("跟随 Windows 系统", null, (_, _) => SwitchTheme(ThemePreference.FollowSystem));
         var themeDark = new WinForms.ToolStripMenuItem("静谧暗色", null, (_, _) => SwitchTheme(ThemePreference.Dark));
         var themeLight = new WinForms.ToolStripMenuItem("温润浅色", null, (_, _) => SwitchTheme(ThemePreference.Light));
-        themeMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { themeAuto, themeDark, themeLight });
+        themeMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { themeAdaptive, themeAuto, themeDark, themeLight });
 
         // 光波配色
         var paletteMenu = new WinForms.ToolStripMenuItem("光波配色");
@@ -203,6 +217,7 @@ public partial class App : System.Windows.Application
             if (_renderer == null) return;
             dockRight.Checked = _renderer.Dock == DockEdge.Right;
             dockBottom.Checked = _renderer.Dock == DockEdge.Bottom;
+            themeAdaptive.Checked = _themePref == ThemePreference.AutoAdaptive;
             themeAuto.Checked = _themePref == ThemePreference.FollowSystem;
             themeDark.Checked = _themePref == ThemePreference.Dark;
             themeLight.Checked = _themePref == ThemePreference.Light;
@@ -236,13 +251,17 @@ public partial class App : System.Windows.Application
     private void SwitchTheme(ThemePreference pref)
     {
         _themePref = pref;
-        if (_renderer == null) return;
-        _renderer.IsDarkTheme = pref switch
+        if (_renderer == null || _overlayWindow == null) return;
+        _overlayWindow.AutoAdaptiveTheme = pref == ThemePreference.AutoAdaptive;
+        if (pref != ThemePreference.AutoAdaptive)
         {
-            ThemePreference.Dark => true,
-            ThemePreference.Light => false,
-            _ => NativeMethods.IsWindowsDarkMode()
-        };
+            _renderer.IsDarkTheme = pref switch
+            {
+                ThemePreference.Dark => true,
+                ThemePreference.Light => false,
+                _ => NativeMethods.IsWindowsDarkMode()
+            };
+        }
         _renderer.TriggerRipple(0.5f, 0.8f);
     }
 
@@ -317,6 +336,22 @@ public partial class App : System.Windows.Application
         using var pen2 = new Pen(Color.FromArgb(130, 186, 230, 253), 1.4f);
         g.DrawBezier(pen2, 4, 21, 12, 10, 20, 28, 28, 17);
         return Icon.FromHandle(bmp.GetHicon());
+    }
+
+    private static void LogCrash(string kind, Exception ex)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PathPilot");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(
+                Path.Combine(dir, "crash.log"),
+                $"[{DateTimeOffset.Now:O}] {kind}: {ex}{Environment.NewLine}{Environment.NewLine}");
+        }
+        catch
+        {
+            // ignore
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)

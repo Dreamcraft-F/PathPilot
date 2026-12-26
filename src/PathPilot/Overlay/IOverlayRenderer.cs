@@ -24,6 +24,7 @@ public enum BranchStyleKind
 
 public enum ThemePreference
 {
+    AutoAdaptive,
     FollowSystem,
     Dark,
     Light
@@ -40,6 +41,7 @@ public interface IOverlayRenderer : IDisposable
     bool IsExpanded { get; }
     bool IsCursorInWaveArea { get; }
     bool WantsPointerCursor { get; }
+    bool HasActiveAnimation { get; }
 
     void SetNodes(IReadOnlyList<WaveNode> nodes);
     void UpdatePointer(float x, float y, bool insideWindow, bool draggingFile);

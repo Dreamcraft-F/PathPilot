@@ -12,6 +12,9 @@ namespace PathPilot.Overlay.FluidWave;
 public sealed class FluidWaveRenderer : IOverlayRenderer
 {
     private const int VisibleSlots = 6;
+    // 右侧停靠休眠态安全避让区：彻底让开最大化窗口右上角关闭/最大化/最小化按钮，以及右下角滚动条箭头
+    private const float RightTopSafeZone = 88f;
+    private const float RightBottomSafeZone = 58f;
 
     private sealed class Spring
     {
@@ -67,6 +70,16 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     private readonly SKFont _fontCrumb;
     private readonly SKFont _fontSearch;
 
+    // 复用绘制资源，避免 60fps 每帧频繁创建临时 SKPaint/SKPath/SKMaskFilter 引发 GC 卡顿与内存飙升
+    private readonly SKPath _wavePath = new();
+    private readonly SKPath _filamentPath = new();
+    private readonly SKPaint _reusePaint = new() { IsAntialias = true };
+    private readonly SKPaint _reuseStrokePaint = new() { Style = SKPaintStyle.Stroke, IsAntialias = true, StrokeCap = SKStrokeCap.Round };
+    private readonly SKPaint _reuseTextPaint = new() { IsAntialias = true };
+    private readonly SKPaint _waveGlowPaint;
+    private readonly SKMaskFilter _waveGlowFilter;
+    private readonly SKMaskFilter _dotGlowFilter;
+
     private IReadOnlyList<WaveNode> _nodes = Array.Empty<WaveNode>();
     private readonly Dictionary<string, NodeVisual> _visuals = new(StringComparer.Ordinal);
     private readonly List<Ripple> _ripples = new();
@@ -92,6 +105,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     private float _time;
     private float _lastW = 480f;
     private float _lastH = 900f;
+    private float _darkFactor = 1f; // 平滑暗/亮底过渡因子 (0=浅底, 1=暗底)
 
     public DockEdge Dock { get; set; } = DockEdge.Right;
     public bool IsDarkTheme { get; set; } = true;
@@ -102,6 +116,13 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     public bool IsExpanded => _expandSpring.Val > 0.25f;
     public bool IsCursorInWaveArea { get; private set; }
     public bool WantsPointerCursor => _hoveredHit != null || _activeKey != null;
+    public bool HasActiveAnimation =>
+        _ripples.Count > 0 ||
+        _whisperAlpha > 0.01f ||
+        MathF.Abs(_expandSpring.Target - _expandSpring.Val) > 0.008f ||
+        MathF.Abs(_expandSpring.Vel) > 0.03f ||
+        MathF.Abs(_scrollSpring.Target - _scrollSpring.Val) > 0.008f ||
+        MathF.Abs((IsDarkTheme ? 1f : 0f) - _darkFactor) > 0.01f;
 
     public FluidWaveRenderer()
     {
@@ -115,6 +136,17 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         _fontBranch = CreateFont(_tfRegular, 12f);
         _fontCrumb = CreateFont(_tfRegular, 12f);
         _fontSearch = CreateFont(_tfMedium, 14f);
+
+        _waveGlowFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 5.0f);
+        _dotGlowFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 3.2f);
+        _waveGlowPaint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            IsAntialias = true,
+            StrokeCap = SKStrokeCap.Round,
+            StrokeWidth = 3.8f,
+            MaskFilter = _waveGlowFilter
+        };
     }
 
     private static SKFont CreateFont(SKTypeface tf, float size) => new(tf, size)
@@ -274,18 +306,24 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     }
 
     /// <summary>
-    /// 选择性鼠标穿透核心：休眠时仅边缘 10px 感应热区接管鼠标，展开时仅波浪与支脉区域接管，其余全穿透。
+    /// 选择性鼠标穿透核心：
+    /// 休眠态严格避让右上角关闭按钮区域 (RightTopSafeZone) 与右下角，仅中段边缘 12px 可唤醒；
+    /// 一旦已经进入展开态，不再限制右上角，全展开区顺滑响应。
     /// </summary>
     public bool IsPointInteractive(float x, float y, float width, float height)
     {
         if (x < 0 || y < 0 || x > width || y > height) return false;
 
-        // 休眠态：仅极细屏幕边缘热区可触发，不影响用户点击 IDE 滚动条或按钮
+        // 休眠态：避开右上角关闭/最大化/最小化按钮 & 右下角，仅中段极细屏幕边缘热区可触发
         if (_expandSpring.Val < 0.08f && string.IsNullOrEmpty(SearchQuery))
         {
-            return Dock == DockEdge.Right
-                ? x >= width - 12f
-                : y >= height - 12f;
+            if (Dock == DockEdge.Right)
+            {
+                return x >= width - 14f &&
+                       y >= Math.Max(RightTopSafeZone, height * 0.16f) &&
+                       y <= Math.Min(height - RightBottomSafeZone, height * 0.84f);
+            }
+            return y >= height - 14f && x >= width * 0.14f && x <= width * 0.86f;
         }
 
         // 展开态：先检查是否命中支脉/面包屑精确热区
@@ -298,7 +336,6 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             }
         }
 
-        // 展开态主光波交互区（若当前有展开支脉则适当放宽支脉一侧过渡走廊）
         var hasBranch = _activeKey != null;
         if (Dock == DockEdge.Right)
         {
@@ -318,6 +355,10 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         _time += dt;
         _lastW = width;
         _lastH = height;
+
+        // 随背景采样平滑过渡深/浅配色（丝滑变色，绝不生硬闪烁）
+        var targetDark = IsDarkTheme ? 1f : 0f;
+        _darkFactor += (targetDark - _darkFactor) * (1f - MathF.Exp(-6.5f * dt));
 
         _expandSpring.Step(120f, 14f, dt);
         _crestSpring.Step(155f, 16f, dt);
@@ -344,7 +385,10 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     public void Render(SKCanvas canvas, float width, float height)
     {
         canvas.Clear(SKColors.Transparent);
-        var pal = WavePalettes.Get(Palette, IsDarkTheme);
+        var pal = WavePalettes.Lerp(
+            WavePalettes.Get(Palette, dark: false),
+            WavePalettes.Get(Palette, dark: true),
+            _darkFactor);
         var exp = Math.Clamp(_expandSpring.Val, 0f, 1.15f);
 
         // 1. 极柔和的环境渐隐暗/亮晕（展开时托出无框文字，绝不出现硬边缘或矩形框）
@@ -445,12 +489,17 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             if (Dock == DockEdge.Bottom)
             {
                 var triggerH = hasOpenBranch ? Math.Min(height, 280f) : (_expandSpring.Val > 0.2f ? 145f : 22f);
-                isNear = _mouseY >= height - triggerH && _mouseY <= height + 4f && _mouseX >= 0 && _mouseX <= width;
+                var inSpanX = _expandSpring.Val > 0.12f || (_mouseX >= width * 0.14f && _mouseX <= width * 0.86f);
+                isNear = _mouseY >= height - triggerH && _mouseY <= height + 4f && _mouseX >= 0 && _mouseX <= width && inSpanX;
             }
             else
             {
                 var triggerW = hasOpenBranch ? Math.Min(width, 470f) : (_expandSpring.Val > 0.2f ? 195f : 22f);
-                isNear = _mouseX >= width - triggerW && _mouseX <= width + 4f && _mouseY >= 0 && _mouseY <= height;
+                // 休眠态严格避让右上角关闭按钮区域 (RightTopSafeZone) 与右下角；已进入光波后不再限制
+                var inSafeY = _expandSpring.Val > 0.12f ||
+                              (_mouseY >= Math.Max(RightTopSafeZone, height * 0.16f) &&
+                               _mouseY <= Math.Min(height - RightBottomSafeZone, height * 0.84f));
+                isNear = _mouseX >= width - triggerW && _mouseX <= width + 4f && _mouseY >= 0 && _mouseY <= height && inSafeY;
             }
         }
 
@@ -617,26 +666,28 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         }
     }
 
-    private float WaveDisplacement(float normPos, int layerIdx, float exp, float axisLen)
+    private float WaveDisplacement(float localU, float globalPosPx, int layerIdx, float exp)
     {
-        var speed = 0.85f + layerIdx * 0.22f;
-        var freq1 = 2.6f + layerIdx * 0.7f;
-        var freq2 = 5.1f - layerIdx * 0.4f;
-        var breathAmp = (3.1f - layerIdx * 0.65f) * (1f - 0.35f * exp);
+        // 休眠态：更高优雅起伏幅度 (5.8px) + 与 HTML 原型同黄金纵横比，彻底告别“长直黑线”感
+        var speed = 0.92f + layerIdx * 0.24f;
+        var freq1 = 2.4f + layerIdx * 0.65f;
+        var freq2 = 4.6f - layerIdx * 0.35f;
+        var breathAmp = (5.8f - layerIdx * 1.25f) * (1f - 0.38f * exp);
 
-        var y = MathF.Sin(normPos * MathF.PI * freq1 + _time * speed + layerIdx * 1.4f) * breathAmp
-              + MathF.Sin(normPos * MathF.PI * freq2 - _time * speed * 0.7f + layerIdx) * (breathAmp * 0.42f);
+        var y = MathF.Sin(localU * MathF.PI * freq1 + _time * speed + layerIdx * 1.4f) * breathAmp
+              + MathF.Sin(localU * MathF.PI * freq2 - _time * speed * 0.72f + layerIdx) * (breathAmp * 0.44f);
 
-        var edgeEnv = MathF.Pow(Math.Max(0f, MathF.Sin(normPos * MathF.PI)), 0.65f);
+        // 两端如水墨丝带般丝滑收零融入边缘
+        var edgeEnv = MathF.Pow(Math.Max(0f, MathF.Sin(localU * MathF.PI)), 0.85f);
         y *= edgeEnv;
 
-        var dist = (normPos * axisLen - _crestSpring.Val) / (92f + layerIdx * 24f);
-        y += MathF.Exp(-dist * dist) * _crestAmpSpring.Val * (18f - layerIdx * 4.2f) * (0.4f + 0.6f * exp);
+        var dist = (globalPosPx - _crestSpring.Val) / (92f + layerIdx * 24f);
+        y += MathF.Exp(-dist * dist) * _crestAmpSpring.Val * (18f - layerIdx * 4.2f) * (0.4f + 0.6f * exp) * MathF.Pow(Math.Max(0f, MathF.Sin(localU * MathF.PI)), 0.4f);
 
         foreach (var r in _ripples)
         {
-            var d = MathF.Abs(normPos - r.Origin) - r.Radius;
-            y += MathF.Exp(-(d * d) / 0.0022f) * MathF.Sin(d * 52f) * r.Strength * r.Alpha * (14f - layerIdx * 3f);
+            var d = MathF.Abs(localU - r.Origin) - r.Radius;
+            y += MathF.Exp(-(d * d) / 0.0024f) * MathF.Sin(d * 50f) * r.Strength * r.Alpha * (14f - layerIdx * 3f) * edgeEnv;
         }
 
         return y;
@@ -644,98 +695,99 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
     private void DrawFluidWaves(SKCanvas canvas, WavePalette pal, float exp, float width, float height)
     {
-        const int steps = 130;
+        const int steps = 110;
         var colors = new[] { pal.Line0, pal.Line1, pal.Line2 };
         var axisLen = Dock == DockEdge.Bottom ? width : height;
 
+        // 休眠态优雅收敛在中段 ~50% 高度（彻底避开右上角关闭按钮，且与 HTML 黄金长宽比一致）；
+        // 展开时像水波一样顺滑向两端延展至 ~88% 容纳 6 个焦点节点
+        var spanFraction = 0.50f + 0.38f * Math.Clamp(exp, 0f, 1f);
+        var centerPx = Dock == DockEdge.Right
+            ? Math.Clamp(height * 0.52f, RightTopSafeZone + axisLen * spanFraction * 0.5f, height - RightBottomSafeZone - axisLen * spanFraction * 0.5f)
+            : axisLen * 0.5f;
+        var spanPx = axisLen * spanFraction;
+        var startPx = Math.Max(Dock == DockEdge.Right ? RightTopSafeZone * (1f - Math.Clamp(exp, 0f, 1f)) : 0f, centerPx - spanPx * 0.5f);
+        var endPx = Math.Min(axisLen, startPx + spanPx);
+        var actualSpan = Math.Max(1f, endPx - startPx);
+
         for (var layer = 2; layer >= 0; layer--)
         {
-            using var path = new SKPath();
+            _wavePath.Reset();
             var baseOffset = Dock == DockEdge.Bottom
-                ? height - 10f - exp * 15f - layer * 2.4f
-                : width - 10f - exp * 15f - layer * 2.4f;
+                ? height - 7f - exp * 16f - layer * 2.6f
+                : width - 7f - exp * 16f - layer * 2.6f;
 
             for (var i = 0; i <= steps; i++)
             {
-                var u = (float)i / steps;
-                var disp = WaveDisplacement(u, layer, exp, axisLen);
+                var localU = (float)i / steps;
+                var posPx = startPx + localU * actualSpan;
+                var disp = WaveDisplacement(localU, posPx, layer, exp);
                 float px, py;
                 if (Dock == DockEdge.Bottom)
                 {
-                    px = u * width;
+                    px = posPx;
                     py = baseOffset - disp;
                 }
                 else
                 {
-                    py = u * height;
+                    py = posPx;
                     px = baseOffset - disp;
                 }
-                if (i == 0) path.MoveTo(px, py);
-                else path.LineTo(px, py);
+                if (i == 0) _wavePath.MoveTo(px, py);
+                else _wavePath.LineTo(px, py);
             }
 
             var lineColor = colors[layer];
-            var strokeGrad = Dock == DockEdge.Bottom
+            using var strokeGrad = Dock == DockEdge.Bottom
                 ? SKShader.CreateLinearGradient(
-                    new SKPoint(0, 0), new SKPoint(width, 0),
+                    new SKPoint(startPx, 0), new SKPoint(endPx, 0),
                     new[] { lineColor.WithAlpha(0), lineColor, lineColor, lineColor.WithAlpha(0) },
-                    new[] { 0f, 0.11f, 0.89f, 1f }, SKShaderTileMode.Clamp)
+                    new[] { 0f, 0.16f, 0.84f, 1f }, SKShaderTileMode.Clamp)
                 : SKShader.CreateLinearGradient(
-                    new SKPoint(0, 0), new SKPoint(0, height),
+                    new SKPoint(0, startPx), new SKPoint(0, endPx),
                     new[] { lineColor.WithAlpha(0), lineColor, lineColor, lineColor.WithAlpha(0) },
-                    new[] { 0f, 0.11f, 0.89f, 1f }, SKShaderTileMode.Clamp);
+                    new[] { 0f, 0.16f, 0.84f, 1f }, SKShaderTileMode.Clamp);
 
-            using (strokeGrad)
-            using (var strokePaint = new SKPaint
+            if (layer == 0)
             {
-                Style = SKPaintStyle.Stroke,
-                IsAntialias = true,
-                StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = layer == 0 ? (1.55f + exp * 0.4f) : (1.05f - layer * 0.15f),
-                Shader = strokeGrad
-            })
-            {
-                if (layer == 0)
-                {
-                    using var glowFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 4.5f);
-                    using var glowPaint = new SKPaint
-                    {
-                        Style = SKPaintStyle.Stroke,
-                        IsAntialias = true,
-                        StrokeWidth = 3.2f,
-                        Color = pal.Glow,
-                        MaskFilter = glowFilter
-                    };
-                    canvas.DrawPath(path, glowPaint);
-                }
-
-                canvas.DrawPath(path, strokePaint);
+                _waveGlowPaint.Color = pal.Glow;
+                canvas.DrawPath(_wavePath, _waveGlowPaint);
             }
+
+            _reuseStrokePaint.Shader = strokeGrad;
+            _reuseStrokePaint.Color = lineColor;
+            _reuseStrokePaint.StrokeWidth = layer == 0 ? (1.65f + exp * 0.35f) : (1.05f - layer * 0.15f);
+            canvas.DrawPath(_wavePath, _reuseStrokePaint);
+            _reuseStrokePaint.Shader = null;
 
             // 主光波外缘极淡丝绸雾气
             if (layer == 0)
             {
                 if (Dock == DockEdge.Bottom)
                 {
-                    path.LineTo(width, height);
-                    path.LineTo(0, height);
-                    path.Close();
+                    _wavePath.LineTo(endPx, height);
+                    _wavePath.LineTo(startPx, height);
+                    _wavePath.Close();
                     using var fillShader = SKShader.CreateLinearGradient(
-                        new SKPoint(0, baseOffset - 22f), new SKPoint(0, height),
+                        new SKPoint(0, baseOffset - 24f), new SKPoint(0, height),
                         new[] { pal.Line2, pal.Line2.WithAlpha(0) }, null, SKShaderTileMode.Clamp);
-                    using var fillPaint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true, Shader = fillShader };
-                    canvas.DrawPath(path, fillPaint);
+                    _reusePaint.Style = SKPaintStyle.Fill;
+                    _reusePaint.Shader = fillShader;
+                    canvas.DrawPath(_wavePath, _reusePaint);
+                    _reusePaint.Shader = null;
                 }
                 else
                 {
-                    path.LineTo(width, height);
-                    path.LineTo(width, 0);
-                    path.Close();
+                    _wavePath.LineTo(width, endPx);
+                    _wavePath.LineTo(width, startPx);
+                    _wavePath.Close();
                     using var fillShader = SKShader.CreateLinearGradient(
-                        new SKPoint(baseOffset - 22f, 0), new SKPoint(width, 0),
+                        new SKPoint(baseOffset - 24f, 0), new SKPoint(width, 0),
                         new[] { pal.Line2, pal.Line2.WithAlpha(0) }, null, SKShaderTileMode.Clamp);
-                    using var fillPaint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true, Shader = fillShader };
-                    canvas.DrawPath(path, fillPaint);
+                    _reusePaint.Style = SKPaintStyle.Fill;
+                    _reusePaint.Shader = fillShader;
+                    canvas.DrawPath(_wavePath, _reusePaint);
+                    _reusePaint.Shader = null;
                 }
             }
         }
@@ -1215,13 +1267,14 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         return vis;
     }
 
-    private static float MeasureText(SKFont font, string text)
+    private float MeasureText(SKFont font, string text)
     {
-        using var paint = new SKPaint(font);
-        return paint.MeasureText(text);
+        _reuseTextPaint.Typeface = font.Typeface;
+        _reuseTextPaint.TextSize = font.Size;
+        return _reuseTextPaint.MeasureText(text);
     }
 
-    private static void DrawTextAligned(SKCanvas canvas, string text, float x, float y, SKFont font, SKColor color, SKTextAlign align)
+    private void DrawTextAligned(SKCanvas canvas, string text, float x, float y, SKFont font, SKColor color, SKTextAlign align)
     {
         var metrics = font.Metrics;
         var baselineY = y - (metrics.Ascent + metrics.Descent) * 0.5f;
@@ -1231,8 +1284,11 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             SKTextAlign.Right => x - MeasureText(font, text),
             _ => x
         };
-        using var paint = new SKPaint(font) { IsAntialias = true, Color = color };
-        canvas.DrawText(text, drawX, baselineY, paint);
+        _reuseTextPaint.Typeface = font.Typeface;
+        _reuseTextPaint.TextSize = font.Size;
+        _reuseTextPaint.SubpixelText = true;
+        _reuseTextPaint.Color = color;
+        canvas.DrawText(text, drawX, baselineY, _reuseTextPaint);
     }
 
     private static SKColor WithAlphaFactor(SKColor c, float factor)
@@ -1264,6 +1320,14 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
     public void Dispose()
     {
+        _wavePath.Dispose();
+        _filamentPath.Dispose();
+        _reusePaint.Dispose();
+        _reuseStrokePaint.Dispose();
+        _reuseTextPaint.Dispose();
+        _waveGlowPaint.Dispose();
+        _waveGlowFilter.Dispose();
+        _dotGlowFilter.Dispose();
         _fontMainRegular.Dispose();
         _fontMainActive.Dispose();
         _fontBranch.Dispose();
