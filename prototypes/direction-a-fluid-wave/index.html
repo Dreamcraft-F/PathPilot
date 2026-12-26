@@ -1,0 +1,1683 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PathPilot · 方向 A：活体光波（局部 LCA 聚合 + 水流交互原型）</title>
+  <style>
+    :root {
+      --bg: #0c0d10;
+      --surface: #14161b;
+      --surface-2: #1b1e25;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-hover: rgba(255, 255, 255, 0.26);
+      --fg: #eef1f6;
+      --muted: #8b93a6;
+      --btn-primary-bg: #eef1f6;
+      --btn-primary-fg: #0c0d10;
+    }
+
+    body.page-light {
+      --bg: #f3f2ee;
+      --surface: #faf9f6;
+      --surface-2: #efeee9;
+      --border: rgba(15, 23, 42, 0.10);
+      --border-hover: rgba(15, 23, 42, 0.28);
+      --fg: #181a1f;
+      --muted: #646a76;
+      --btn-primary-bg: #181a1f;
+      --btn-primary-fg: #faf9f6;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+      padding: 18px 22px;
+      transition: background 0.35s ease, color 0.35s ease;
+    }
+
+    .container {
+      max-width: 1220px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .bar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      transition: background 0.35s ease, border-color 0.35s ease;
+    }
+
+    .title-group { display: flex; flex-direction: column; gap: 4px; }
+    .title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .title-row h1 { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+    .pill {
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 2px 9px;
+      border-radius: 999px;
+    }
+    .subtitle { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .subtitle strong { color: var(--fg); font-weight: 500; }
+
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+    .btn {
+      font-size: 12px;
+      font-family: inherit;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--fg);
+      cursor: pointer;
+      transition: border-color 0.2s ease, opacity 0.2s ease, background 0.25s ease;
+    }
+    .btn:hover { border-color: var(--border-hover); }
+    .btn-primary {
+      background: var(--btn-primary-bg);
+      color: var(--btn-primary-fg);
+      border-color: transparent;
+      font-weight: 500;
+    }
+    .btn-primary:hover { opacity: 0.88; }
+
+    .stage-frame {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 8px;
+      transition: background 0.35s ease, border-color 0.35s ease;
+    }
+
+    .stage {
+      position: relative;
+      width: 100%;
+      height: min(70vh, 640px);
+      min-height: 500px;
+      border-radius: 12px;
+      overflow: hidden;
+      user-select: none;
+      transition: background 0.45s ease;
+    }
+    .stage-dark {
+      background: radial-gradient(ellipse 85% 65% at 50% 100%, #1c222d 0%, #111318 58%, #0b0c10 100%);
+      color: #cbd5e1;
+    }
+    .stage-light {
+      background: radial-gradient(ellipse 85% 65% at 50% 100%, #ecebe6 0%, #f4f3ef 58%, #faf9f6 100%);
+      color: #44403c;
+    }
+
+    .subtle-grain {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image: radial-gradient(rgba(128, 128, 128, 0.065) 1px, transparent 0);
+      background-size: 24px 24px;
+    }
+
+    .mock-workspace {
+      position: absolute;
+      left: 38px;
+      right: 38px;
+      top: 30px;
+      bottom: 92px;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      opacity: 0.32;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12px;
+    }
+    .mock-top { display: flex; justify-content: space-between; gap: 16px; letter-spacing: 0.02em; }
+    .mock-code { max-width: 520px; line-height: 2; margin: auto 0; }
+    .mock-code .indent { padding-left: 22px; opacity: 0.78; }
+    .mock-code .comment { opacity: 0.55; }
+
+    .drag-doc {
+      position: absolute;
+      left: 24px;
+      top: 62px;
+      z-index: 25;
+      padding: 7px 12px;
+      border-radius: 9px;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      cursor: grab;
+      backdrop-filter: blur(8px);
+      transition: background 0.2s ease, border-color 0.2s ease;
+    }
+    .drag-doc:active { cursor: grabbing; }
+    .stage-dark .drag-doc {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #e2e8f0;
+    }
+    .stage-dark .drag-doc:hover { background: rgba(255, 255, 255, 0.10); }
+    .stage-light .drag-doc {
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid rgba(0, 0, 0, 0.10);
+      color: #292524;
+    }
+    .stage-light .drag-doc:hover { background: rgba(255, 255, 255, 0.94); }
+    .drag-doc .hint { opacity: 0.5; }
+
+    .guide {
+      position: absolute;
+      right: 26px;
+      top: 64px;
+      z-index: 10;
+      pointer-events: none;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12px;
+      opacity: 0.55;
+      transition: opacity 0.45s ease;
+    }
+
+    #waveCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 20;
+    }
+
+    .taskbar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 40px;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12px;
+      backdrop-filter: blur(12px);
+      transition: background 0.4s ease, border-color 0.4s ease, color 0.4s ease;
+    }
+    .stage-dark .taskbar {
+      background: rgba(0, 0, 0, 0.45);
+      border-top: 1px solid rgba(255, 255, 255, 0.09);
+      color: rgba(226, 232, 240, 0.58);
+    }
+    .stage-light .taskbar {
+      background: rgba(255, 255, 255, 0.62);
+      border-top: 1px solid rgba(0, 0, 0, 0.08);
+      color: rgba(41, 37, 36, 0.60);
+    }
+    .tb-icons { display: flex; align-items: center; gap: 14px; opacity: 0.55; }
+    .tb-sq { width: 13px; height: 13px; border-radius: 3px; border: 1px solid currentColor; display: inline-block; }
+
+    .footer { font-size: 12px; color: var(--muted); }
+    .footer code {
+      color: var(--fg);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      background: var(--surface-2);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .mono-stat {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      color: var(--fg);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+
+    <!-- 顶部测试控制栏 -->
+    <header class="bar">
+      <div class="title-group">
+        <div class="title-row">
+          <h1>方向 A · 活体光波（局部 LCA 聚合 + 滚轮水流）</h1>
+          <span class="pill">零特征文件依赖 · 恒定 6 焦点</span>
+        </div>
+        <p class="subtitle">
+          悬停 <strong>Pathpilot</strong> / <strong>高数</strong> 等双星锚点查看向上生长的支脉（且每段目录都可单独点）；点击右侧按钮实测<strong>单点自动合并成树</strong>与<strong>灌入 10 个杂目录后滚轮流淌</strong>。
+        </p>
+      </div>
+
+      <div class="controls">
+        <button id="btnDock" class="btn">位置：底部</button>
+        <button id="btnTheme" class="btn">桌面：暗色</button>
+        <button id="btnPalette" class="btn">光波：月白液银</button>
+        <button id="btnBranchStyle" class="btn">支脉：纤细丝枝</button>
+        <button id="btnAddBranch" class="btn btn-primary">+ 访问同源子目录（看自动聚合）</button>
+        <button id="btnBurst" class="btn">+ 逛 8 个杂目录（测滚轮水流）</button>
+      </div>
+    </header>
+
+    <!-- 模拟纯净桌面画布 -->
+    <section class="stage-frame">
+      <div id="stage" class="stage stage-dark">
+        <div class="subtle-grain"></div>
+
+        <div class="mock-workspace">
+          <div class="mock-top">
+            <span>WORKSPACE · FLUID WAVE</span>
+            <span id="activePathDisplay">D:\Workspace\Projects\Pathpilot\docs\design</span>
+          </div>
+          <div class="mock-code">
+            <div class="comment">// 同源多分支自动在局部 LCA 处收敛为 1 个多星锚点</div>
+            <div class="comment">// 悬停向上生长子支脉，单点浮现逐段可点空气面包屑</div>
+            <div>public interface PathPilotEngine {</div>
+            <div class="indent">List&lt;WaveNode&gt; clusterByLocalLCA(List&lt;PathRecord&gt; records);</div>
+            <div class="indent">void jumpInPlace(Path target);</div>
+            <div>}</div>
+          </div>
+          <div></div>
+        </div>
+
+        <div id="dragDoc" class="drag-doc" draggable="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.8">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+          </svg>
+          <span>notes.md</span>
+          <span class="hint">拖向光波/支脉</span>
+        </div>
+
+        <div id="subtleGuide" class="guide">↓ 移向底边光波 · 滚轮顺波流淌</div>
+
+        <canvas id="waveCanvas"></canvas>
+
+        <div class="taskbar">
+          <span>Win11</span>
+          <div class="tb-icons">
+            <span class="tb-sq"></span>
+            <span class="tb-sq"></span>
+            <span class="tb-sq"></span>
+          </div>
+          <span id="clockText">21:25</span>
+        </div>
+      </div>
+    </section>
+
+    <footer class="bar footer">
+      <span>交互：<strong>悬停多星节点</strong>展开子支脉（逐段可点） · <strong>滚轮</strong>沿光波流淌 · <strong>直接打字</strong>穿透聚合全量直达（<code>Enter</code> 跳转 / <code>Esc</code> 清空） · <strong>右键</strong>收藏。</span>
+      <span id="statusCounter" class="mono-stat"></span>
+    </footer>
+  </div>
+
+  <script>
+    // =========================================================================
+    //  1. 真实底层路径数据 + 纯拓扑「局部最小分叉 (Local LCA)」聚类算法
+    // =========================================================================
+    let tsCounter = 100;
+    let rawRecords = [
+      // 代码工作区：Pathpilot 下有 2 个分支 → 自动在 Pathpilot 聚合！
+      { id: 'r1', full: 'D:\\Workspace\\Projects\\Pathpilot\\docs\\design',                       fav: true,  time: '刚刚',  ts: ++tsCounter },
+      { id: 'r2', full: 'D:\\Workspace\\Projects\\Pathpilot\\prototypes\\direction-a-fluid-wave', fav: true,  time: '3m',    ts: ++tsCounter },
+      // 非代码普通资料目录（零 .git）：高数下有 2 个分支 → 自动在「高数」聚合！
+      { id: 'r3', full: 'D:\\资料\\高数\\第三章\\习题',                                           fav: false, time: '14m',   ts: ++tsCounter },
+      { id: 'r4', full: 'D:\\资料\\高数\\第五章\\笔记',                                           fav: false, time: '18m',   ts: ++tsCounter },
+      // 单链终点：shibei 下目前只去过 1 处 → 保持单点（点「+ 访问同源子目录」看它瞬间自动聚合成 shibei ²！）
+      { id: 'r5', full: 'D:\\Workspace\\Projects\\shibei\\www\\js',                               fav: true,  time: '25m',   ts: ++tsCounter },
+      // 常用单点目录
+      { id: 'r6', full: 'C:\\Users\\dream\\Downloads',                                            fav: false, time: '1h',    ts: ++tsCounter },
+      { id: 'r7', full: 'D:\\Datasets\\COLMAP\\scene01',                                          fav: false, time: '2h',    ts: ++tsCounter },
+      { id: 'r8', full: 'D:\\Study\\Java\\SpringBoot-Notes',                                      fav: false, time: '昨天',  ts: ++tsCounter }
+    ];
+
+    function splitPath(p) {
+      return p.replace(/\//g, '\\').split('\\').filter(Boolean);
+    }
+    function joinParts(parts) {
+      if (parts.length === 1 && parts[0].endsWith(':')) return parts[0] + '\\';
+      return parts.join('\\');
+    }
+    function isForbiddenContainer(parts) {
+      // 禁止把盘符根 (D:\) 或 C:\Users / C:\Users\<user> 当成聚合根
+      if (parts.length <= 1) return true;
+      if (parts[0].toLowerCase() === 'c:' && parts[1].toLowerCase() === 'users' && parts.length <= 3) return true;
+      return false;
+    }
+
+    /**
+     * 纯拓扑局部 LCA 自动分叉聚类算法（完全不依赖 .git / README 等特征文件）
+     * 规则：自底向上寻找最深的有效公共祖先 P，只要 P 不是盘符/用户超级容器且子树叶子距 P <= 2 层，
+     * 即可自然收敛为一个多星锚点，避免无关目录被粗暴合并。
+     */
+    function buildWaveNodes(records, query) {
+      const q = query.trim().toLowerCase();
+      // 盲打穿透：有搜索词时直接打平所有层级，1 秒直达任意叶子
+      if (q) {
+        return [...records]
+          .filter(r => r.full.toLowerCase().includes(q))
+          .sort((a, b) => Number(b.fav) - Number(a.fav) || b.ts - a.ts)
+          .map(r => {
+            const parts = splitPath(r.full);
+            return {
+              key: 'flat:' + r.full.toLowerCase(),
+              label: parts[parts.length - 1],
+              rootPath: r.full,
+              rootParts: parts,
+              fav: r.fav,
+              ts: r.ts,
+              time: r.time,
+              isCluster: false,
+              branches: [{ full: r.full, relParts: [parts[parts.length - 1]], parts, time: r.time, fav: r.fav, id: r.id }]
+            };
+          });
+      }
+
+      // 构建前缀树 (Trie)
+      const root = { part: '', parts: [], children: new Map(), records: [] };
+      for (const rec of records) {
+        const parts = splitPath(rec.full);
+        let cur = root;
+        for (let i = 0; i < parts.length; i++) {
+          const key = parts[i].toLowerCase();
+          if (!cur.children.has(key)) {
+            cur.children.set(key, {
+              part: parts[i],
+              parts: parts.slice(0, i + 1),
+              children: new Map(),
+              records: []
+            });
+          }
+          cur = cur.children.get(key);
+        }
+        cur.records.push(rec);
+      }
+
+      const nodes = [];
+
+      // 自底向上归集：返回尚未被下层聚合的游离记录
+      function collect(trieNode) {
+        let free = [...trieNode.records];
+        for (const child of trieNode.children.values()) {
+          free.push(...collect(child));
+        }
+
+        // 若当前节点汇聚了 >= 2 条游离记录，检查能否作为合法的局部 LCA 聚合根
+        if (free.length >= 2 && !isForbiddenContainer(trieNode.parts)) {
+          const maxDist = Math.max(...free.map(r => splitPath(r.full).length - trieNode.parts.length));
+          if (maxDist <= 2) {
+            const sorted = [...free].sort((a, b) => b.ts - a.ts);
+            const anyFav = sorted.some(r => r.fav);
+            nodes.push({
+              key: 'cluster:' + joinParts(trieNode.parts).toLowerCase(),
+              label: trieNode.part,
+              rootPath: joinParts(trieNode.parts),
+              rootParts: trieNode.parts,
+              fav: anyFav,
+              ts: sorted[0].ts,
+              time: sorted[0].time,
+              isCluster: true,
+              branches: sorted.map(r => {
+                const p = splitPath(r.full);
+                const rel = p.slice(trieNode.parts.length);
+                return {
+                  id: r.id,
+                  full: r.full,
+                  parts: p,
+                  relParts: rel.length ? rel : ['(根目录)'],
+                  isRootSelf: rel.length === 0,
+                  time: r.time,
+                  fav: r.fav
+                };
+              })
+            });
+            return []; // 已被局部 LCA 吸收，不再向上冒泡
+          }
+        }
+        return free;
+      }
+
+      const leftovers = collect(root);
+      for (const r of leftovers) {
+        const parts = splitPath(r.full);
+        nodes.push({
+          key: 'single:' + r.full.toLowerCase(),
+          label: parts[parts.length - 1],
+          rootPath: r.full,
+          rootParts: parts,
+          fav: r.fav,
+          ts: r.ts,
+          time: r.time,
+          isCluster: false,
+          branches: [{ id: r.id, full: r.full, parts, relParts: [parts[parts.length - 1]], time: r.time, fav: r.fav }]
+        });
+      }
+
+      // 左侧收藏锚点固定，右侧按最近访问流淌
+      nodes.sort((a, b) => Number(b.fav) - Number(a.fav) || b.ts - a.ts);
+      return nodes;
+    }
+
+    // =========================================================================
+    //  2. Canvas 60fps 物理引擎 + 悬停支脉/面包屑精确命中系统
+    // =========================================================================
+    const canvas = document.getElementById('waveCanvas');
+    const ctx = canvas.getContext('2d');
+    const stage = document.getElementById('stage');
+
+    let dock = 'bottom'; // 'bottom' | 'right'
+    let darkDesktop = true;
+    let paletteIdx = 0;
+    let branchStyle = 'tendril'; // 'tendril' (纤细丝枝) | 'clean' (纯留白)
+
+    const PALETTES = [
+      {
+        name: '月白液银',
+        dark:  { lines: ['rgba(241,245,249,0.74)', 'rgba(203,213,225,0.34)', 'rgba(148,163,184,0.18)'], glow: 'rgba(226,232,240,0.28)', accent: '#f8fafc', muted: 'rgba(226,232,240,0.50)', sub: 'rgba(226,232,240,0.72)', stem: 'rgba(226,232,240,0.24)', fav: '#fbbf24', aura: 'rgba(10,12,18,0.74)' },
+        light: { lines: ['rgba(30,41,59,0.74)',    'rgba(71,85,105,0.34)',   'rgba(100,116,139,0.18)'], glow: 'rgba(15,23,42,0.14)',    accent: '#0f172a', muted: 'rgba(30,41,59,0.52)',   sub: 'rgba(30,41,59,0.78)',   stem: 'rgba(30,41,59,0.22)',   fav: '#d97706', aura: 'rgba(248,247,243,0.88)' }
+      },
+      {
+        name: '青岚微光',
+        dark:  { lines: ['rgba(186,230,253,0.78)', 'rgba(125,211,252,0.34)', 'rgba(56,189,248,0.16)'],  glow: 'rgba(125,211,252,0.30)', accent: '#e0f2fe', muted: 'rgba(186,230,253,0.52)', sub: 'rgba(186,230,253,0.76)', stem: 'rgba(125,211,252,0.28)', fav: '#fcd34d', aura: 'rgba(9,14,24,0.76)' },
+        light: { lines: ['rgba(14,116,144,0.74)',  'rgba(8,145,178,0.32)',   'rgba(6,182,212,0.18)'],   glow: 'rgba(14,116,144,0.16)',  accent: '#0c4a6e', muted: 'rgba(12,74,110,0.54)',   sub: 'rgba(12,74,110,0.78)',  stem: 'rgba(14,116,144,0.24)',  fav: '#d97706', aura: 'rgba(244,247,248,0.90)' }
+      },
+      {
+        name: '暖砂纸墨',
+        dark:  { lines: ['rgba(245,222,192,0.78)', 'rgba(214,185,148,0.36)', 'rgba(168,142,110,0.18)'], glow: 'rgba(245,222,192,0.24)', accent: '#fef3c7', muted: 'rgba(245,222,192,0.52)', sub: 'rgba(245,222,192,0.76)', stem: 'rgba(245,222,192,0.26)', fav: '#fbbf24', aura: 'rgba(16,14,12,0.76)' },
+        light: { lines: ['rgba(68,54,42,0.76)',    'rgba(120,96,76,0.34)',   'rgba(168,142,118,0.18)'], glow: 'rgba(87,67,50,0.14)',    accent: '#292018', muted: 'rgba(68,54,42,0.56)',   sub: 'rgba(68,54,42,0.80)',   stem: 'rgba(68,54,42,0.22)',   fav: '#b45309', aura: 'rgba(247,244,238,0.92)' }
+      }
+    ];
+
+    function getPal() { return darkDesktop ? PALETTES[paletteIdx].dark : PALETTES[paletteIdx].light; }
+
+    let W = 0, H = 0, DPR = 1;
+    const TASKBAR_H = 40;
+    const VISIBLE_SLOTS = 6; // 一级光波永远恒定最多展示 6 个焦点槽位
+
+    function resize() {
+      const rect = stage.getBoundingClientRect();
+      W = rect.width;
+      H = rect.height;
+      DPR = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(W * DPR);
+      canvas.height = Math.round(H * DPR);
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    const mouse = { x: -999, y: -999, inside: false, draggingFile: false };
+    let searchQuery = '';
+    let waveNodes = [];
+    let activeKey = null;         // 当前展开支脉/面包屑的一级节点 key
+    let branchOpenAnim = 0;       // 支脉生长进度 0..1
+    let activeHitRects = [];      // 当前可点击的无框支脉/面包屑热区 [{x,y,w,h,path,label,type,branchIdx}]
+    let hoveredHit = null;        // 鼠标正指着的细粒度段落热区
+
+    let feedbackText = '';
+    let feedbackAlpha = 0;
+
+    // 弹簧：展开度、磁吸波峰、磁吸强度、滚轮水流偏移（单位：槽位浮点数）
+    const expandSpring = { val: 0, vel: 0, target: 0 };
+    const crestSpring = { val: W * 0.5, vel: 0, target: W * 0.5 };
+    const crestAmpSpring = { val: 0, vel: 0, target: 0 };
+    const scrollSpring = { val: 0, vel: 0, target: 0 };
+
+    const ripples = [];
+    function spawnRipple(originRatio = 0.5, strength = 1.0) {
+      ripples.push({ origin: Math.max(0.05, Math.min(0.95, originRatio)), radius: 0, speed: 0.95, strength, alpha: 1.0 });
+    }
+
+    const nodeVisuals = new Map();
+    function getVis(key, x, y) {
+      if (!nodeVisuals.has(key)) nodeVisuals.set(key, { x, y, alpha: 0 });
+      return nodeVisuals.get(key);
+    }
+
+    function recomputeNodes() {
+      waveNodes = buildWaveNodes(rawRecords, searchQuery);
+      const maxScroll = Math.max(0, waveNodes.length - VISIBLE_SLOTS);
+      scrollSpring.target = Math.max(0, Math.min(maxScroll, scrollSpring.target));
+      const clusters = waveNodes.filter(n => n.isCluster).length;
+      document.getElementById('statusCounter').textContent =
+        `原始 ${rawRecords.length} 条 → 光波 ${waveNodes.length} 节点（含 ${clusters} 处自动聚合）· 视口限显 ${VISIBLE_SLOTS} 席`;
+    }
+
+    function stepSpring(s, stiffness, damping, dt) {
+      const force = (s.target - s.val) * stiffness;
+      s.vel = (s.vel + force * dt) * Math.exp(-damping * dt);
+      s.val += s.vel * dt;
+    }
+
+    function triggerFeedback(msg) {
+      feedbackText = msg;
+      feedbackAlpha = 1.8;
+    }
+
+    // 计算每个一级节点在当前水流偏移下的坐标与边缘渐隐透明度
+    function computeNodeLayout(nodes) {
+      const count = nodes.length;
+      const shown = Math.min(count, VISIBLE_SLOTS);
+      const results = [];
+      if (count === 0) return results;
+
+      if (dock === 'bottom') {
+        const slotGap = Math.min(156, (W - 150) / Math.max(1, shown - 1 || 1));
+        const totalSpan = (shown - 1) * slotGap;
+        const leftAnchor = shown === 1 ? W / 2 : (W - totalSpan) / 2;
+        const baseY = H - TASKBAR_H - 60;
+
+        nodes.forEach((node, idx) => {
+          const relSlot = idx - scrollSpring.val;
+          const x = shown === 1 ? W / 2 : leftAnchor + relSlot * slotGap;
+          // 视口边缘自然水墨淡出
+          let edgeFade = 1;
+          if (relSlot < 0) edgeFade = Math.max(0, 1 + relSlot * 1.35);
+          else if (relSlot > VISIBLE_SLOTS - 1) edgeFade = Math.max(0, 1 - (relSlot - (VISIBLE_SLOTS - 1)) * 1.35);
+          results.push({ node, idx, x, y: baseY, edgeFade });
+        });
+      } else {
+        const slotGap = Math.min(68, (H - TASKBAR_H - 130) / Math.max(1, shown - 1 || 1));
+        const totalSpan = (shown - 1) * slotGap;
+        const topAnchor = shown === 1 ? (H - TASKBAR_H) / 2 : (H - TASKBAR_H - totalSpan) / 2;
+        const baseX = W - 66;
+
+        nodes.forEach((node, idx) => {
+          const relSlot = idx - scrollSpring.val;
+          const y = shown === 1 ? (H - TASKBAR_H) / 2 : topAnchor + relSlot * slotGap;
+          let edgeFade = 1;
+          if (relSlot < 0) edgeFade = Math.max(0, 1 + relSlot * 1.35);
+          else if (relSlot > VISIBLE_SLOTS - 1) edgeFade = Math.max(0, 1 - (relSlot - (VISIBLE_SLOTS - 1)) * 1.35);
+          results.push({ node, idx, x: baseX, y, edgeFade });
+        });
+      }
+      return results;
+    }
+
+    const UI_FONT_FAMILY = '"Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif';
+
+    function measureMainLabelWidth(label) {
+      ctx.save();
+      ctx.font = `500 13px ${UI_FONT_FAMILY}`;
+      const w = ctx.measureText(label).width;
+      ctx.restore();
+      return w;
+    }
+
+    // 交互判定：主节点轴线上始终 100% 即时切换；仅当鼠标真正进入支脉一侧时锁定走廊
+    function updateInteraction(layout, dt) {
+      const hasOpenBranch = activeKey !== null && expandSpring.val > 0.2;
+      let isNear = false;
+      if (mouse.inside || mouse.draggingFile) {
+        if (dock === 'bottom') {
+          const zoneH = hasOpenBranch ? 295 : (expandSpring.val > 0.2 ? 175 : 78);
+          isNear = mouse.y >= H - TASKBAR_H - zoneH && mouse.y <= H - TASKBAR_H + 8;
+        } else {
+          const zoneW = hasOpenBranch ? 490 : (expandSpring.val > 0.2 ? 260 : 86);
+          isNear = mouse.x >= W - zoneW && mouse.y <= H - TASKBAR_H;
+        }
+      }
+      if (searchQuery.length > 0) isNear = true;
+      expandSpring.target = isNear ? 1 : 0;
+      if (isNear) document.getElementById('subtleGuide').style.opacity = '0';
+
+      // 先检测鼠标是否正停在已展开的支脉/面包屑热区内
+      hoveredHit = null;
+      let insideBranchCorridor = false;
+      const activeEntry = layout.find(l => l.node.key === activeKey && l.edgeFade > 0.25);
+
+      if (hasOpenBranch && isNear && activeEntry) {
+        for (const hr of activeHitRects) {
+          if (mouse.x >= hr.x && mouse.x <= hr.x + hr.w && mouse.y >= hr.y && mouse.y <= hr.y + hr.h) {
+            hoveredHit = hr;
+            insideBranchCorridor = true;
+            break;
+          }
+        }
+        // 关键修复：走廊锁死仅在“支脉展开侧”生效，绝不侵占主节点列/行，保证主节点间移动 100% 灵敏切换
+        if (!insideBranchCorridor && activeHitRects.length > 0) {
+          const activeVis = getVis(activeEntry.node.key, activeEntry.x, activeEntry.y);
+          const labelW = measureMainLabelWidth(activeEntry.node.label);
+          const onBranchSide = dock === 'bottom'
+            ? (mouse.y < activeVis.y - 16)
+            : (mouse.x < activeVis.x - labelW - 6);
+
+          if (onBranchSide) {
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+            for (const hr of activeHitRects) {
+              minX = Math.min(minX, hr.x - 24);
+              maxX = Math.max(maxX, hr.x + hr.w + 24);
+              minY = Math.min(minY, hr.y - 18);
+              maxY = Math.max(maxY, hr.y + hr.h + 18);
+            }
+            // 把从主节点延伸到支脉之间的过渡细带也包含进来
+            if (dock === 'bottom') {
+              maxY = Math.max(maxY, activeVis.y - 12);
+            } else {
+              maxX = Math.max(maxX, activeVis.x - labelW - 4);
+            }
+            if (mouse.x >= minX && mouse.x <= maxX && mouse.y >= minY && mouse.y <= maxY) {
+              insideBranchCorridor = true;
+            }
+          }
+        }
+      }
+
+      // 在主光波轴线上时，实时切换至最近的可见节点
+      if (!insideBranchCorridor) {
+        let bestKey = null;
+        let bestDist = dock === 'bottom' ? 76 : 36;
+        if (expandSpring.val > 0.15 && isNear) {
+          for (const entry of layout) {
+            if (entry.edgeFade < 0.35) continue;
+            const lw = measureMainLabelWidth(entry.node.label);
+            if (dock === 'bottom') {
+              const d = Math.hypot(mouse.x - entry.x, mouse.y - entry.y);
+              if (d < bestDist && mouse.y > H - TASKBAR_H - 135) {
+                bestDist = d;
+                bestKey = entry.node.key;
+              }
+            } else {
+              // 右侧模式：覆盖从点到文字左端整个主节点条带
+              const inMainCol = mouse.x >= entry.x - lw - 20 && mouse.x <= W;
+              const dy = Math.abs(mouse.y - entry.y);
+              if (inMainCol && dy < bestDist) {
+                bestDist = dy;
+                bestKey = entry.node.key;
+              }
+            }
+          }
+        }
+        if (bestKey !== activeKey) {
+          activeKey = bestKey;
+          branchOpenAnim = 0;
+        }
+      }
+
+      if (!isNear) {
+        activeKey = null;
+        branchOpenAnim = 0;
+      }
+
+      if (activeKey) {
+        branchOpenAnim = Math.min(1, branchOpenAnim + dt * 6.5);
+        const ae = layout.find(l => l.node.key === activeKey);
+        if (ae) {
+          crestSpring.target = dock === 'bottom' ? ae.x : ae.y;
+          crestAmpSpring.target = 1.0;
+        }
+      } else if (isNear) {
+        crestSpring.target = dock === 'bottom'
+          ? Math.max(40, Math.min(W - 40, mouse.x))
+          : Math.max(40, Math.min(H - TASKBAR_H - 40, mouse.y));
+        crestAmpSpring.target = 0.5;
+      } else {
+        crestAmpSpring.target = 0;
+      }
+
+      canvas.style.cursor = (hoveredHit || activeKey) ? 'pointer' : 'default';
+    }
+
+    // ---- 渲染循环 ----
+    let lastTime = performance.now();
+    let t = 0;
+
+    function render(now) {
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+      t += dt;
+
+      stepSpring(expandSpring, 120, 14, dt);
+      stepSpring(crestSpring, 155, 16, dt);
+      stepSpring(crestAmpSpring, 110, 13, dt);
+      stepSpring(scrollSpring, 150, 17, dt);
+
+      const layout = computeNodeLayout(waveNodes);
+      updateInteraction(layout, dt);
+
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        const r = ripples[i];
+        r.radius += r.speed * dt;
+        r.alpha -= 0.72 * dt;
+        if (r.alpha <= 0) ripples.splice(i, 1);
+      }
+      if (feedbackAlpha > 0) feedbackAlpha = Math.max(0, feedbackAlpha - dt * 0.68);
+
+      ctx.clearRect(0, 0, W, H);
+      const pal = getPal();
+      const exp = Math.max(0, Math.min(1.15, expandSpring.val));
+
+      // 1. 柔和局部环境暗/亮晕（随支脉展开自动向上延展，绝无方框边界）
+      if (exp > 0.01) {
+        const extra = activeKey ? 95 * branchOpenAnim : 0;
+        if (dock === 'bottom') {
+          const band = 185 + extra;
+          const g = ctx.createLinearGradient(0, H - TASKBAR_H - band, 0, H - TASKBAR_H);
+          g.addColorStop(0, 'rgba(0,0,0,0)');
+          g.addColorStop(0.5, pal.aura.replace(/[\d.]+\)$/, (0.42 * exp).toFixed(3) + ')'));
+          g.addColorStop(1, pal.aura.replace(/[\d.]+\)$/, (0.90 * exp).toFixed(3) + ')'));
+          ctx.fillStyle = g;
+          ctx.fillRect(0, H - TASKBAR_H - band, W, band);
+        } else {
+          const band = 285 + extra * 1.45;
+          const g = ctx.createLinearGradient(W - band, 0, W, 0);
+          g.addColorStop(0, 'rgba(0,0,0,0)');
+          g.addColorStop(0.45, pal.aura.replace(/[\d.]+\)$/, (0.48 * exp).toFixed(3) + ')'));
+          g.addColorStop(1, pal.aura.replace(/[\d.]+\)$/, (0.92 * exp).toFixed(3) + ')'));
+          ctx.fillStyle = g;
+          ctx.fillRect(W - band, 0, band, H - TASKBAR_H);
+        }
+      }
+
+      // 2. 多层丝绸光波
+      drawFluidWaves(pal, exp);
+
+      // 3. 一级焦点节点 + 滚轮水流微指示 + 悬停支脉/面包屑
+      activeHitRects = [];
+      if (exp > 0.04) {
+        drawMainNodes(layout, pal, exp, dt);
+        drawScrollHint(pal, exp);
+        if (activeKey && branchOpenAnim > 0.05) {
+          const activeEntry = layout.find(l => l.node.key === activeKey);
+          if (activeEntry && activeEntry.edgeFade > 0.2) {
+            drawSubBranchesOrBreadcrumbs(activeEntry, pal, exp * easeOutCubic(branchOpenAnim));
+          }
+        }
+      }
+
+      // 4. 盲打无框浮字
+      if (searchQuery.length > 0 && exp > 0.1) drawFloatingSearch(pal, exp);
+      // 5. 静默反馈浮字
+      if (feedbackAlpha > 0.01) drawFeedbackWhisper(pal);
+
+      requestAnimationFrame(render);
+    }
+
+    function easeOutCubic(x) { return 1 - Math.pow(1 - x, 3); }
+
+    function waveDisplacement(normPos, layerIdx, exp) {
+      const speed = 0.85 + layerIdx * 0.22;
+      const freq1 = 2.6 + layerIdx * 0.7;
+      const freq2 = 5.1 - layerIdx * 0.4;
+      const breathAmp = (3.1 - layerIdx * 0.65) * (1 - 0.35 * exp);
+      let y = Math.sin(normPos * Math.PI * freq1 + t * speed + layerIdx * 1.4) * breathAmp
+            + Math.sin(normPos * Math.PI * freq2 - t * speed * 0.7 + layerIdx) * (breathAmp * 0.42);
+      y *= Math.pow(Math.max(0, Math.sin(normPos * Math.PI)), 0.65);
+
+      const axisLen = dock === 'bottom' ? W : (H - TASKBAR_H);
+      const dist = (normPos * axisLen - crestSpring.val) / (92 + layerIdx * 24);
+      y += Math.exp(-dist * dist) * crestAmpSpring.val * (18 - layerIdx * 4.2) * (0.4 + 0.6 * exp);
+
+      for (const r of ripples) {
+        const d = Math.abs(normPos - r.origin) - r.radius;
+        y += Math.exp(-(d * d) / 0.0022) * Math.sin(d * 52) * r.strength * r.alpha * (14 - layerIdx * 3);
+      }
+      return y;
+    }
+
+    function drawFluidWaves(pal, exp) {
+      const steps = 140;
+      ctx.save();
+      for (let layer = 2; layer >= 0; layer--) {
+        ctx.beginPath();
+        const baseOffset = (dock === 'bottom')
+          ? (H - TASKBAR_H - 14 - exp * 16 - layer * 2.5)
+          : (W - 14 - exp * 16 - layer * 2.5);
+
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          const disp = waveDisplacement(u, layer, exp);
+          if (dock === 'bottom') {
+            const x = u * W, y = baseOffset - disp;
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          } else {
+            const y = u * (H - TASKBAR_H), x = baseOffset - disp;
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+        }
+
+        const grad = dock === 'bottom'
+          ? ctx.createLinearGradient(0, 0, W, 0)
+          : ctx.createLinearGradient(0, 0, 0, H - TASKBAR_H);
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(0.11, pal.lines[layer]);
+        grad.addColorStop(0.89, pal.lines[layer]);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = layer === 0 ? (1.6 + exp * 0.4) : (1.1 - layer * 0.15);
+        ctx.lineCap = 'round';
+        ctx.shadowColor = layer === 0 ? pal.glow : 'transparent';
+        ctx.shadowBlur = layer === 0 ? (10 + exp * 8) : 0;
+        ctx.stroke();
+
+        if (layer === 0) {
+          ctx.shadowBlur = 0;
+          if (dock === 'bottom') {
+            ctx.lineTo(W, H - TASKBAR_H); ctx.lineTo(0, H - TASKBAR_H); ctx.closePath();
+            const fg = ctx.createLinearGradient(0, baseOffset - 22, 0, H - TASKBAR_H);
+            fg.addColorStop(0, pal.lines[2]); fg.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = fg; ctx.fill();
+          } else {
+            ctx.lineTo(W, H - TASKBAR_H); ctx.lineTo(W, 0); ctx.closePath();
+            const fg = ctx.createLinearGradient(baseOffset - 22, 0, W, 0);
+            fg.addColorStop(0, pal.lines[2]); fg.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = fg; ctx.fill();
+          }
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawMainNodes(layout, pal, exp, dt) {
+      if (layout.length === 0) {
+        ctx.save();
+        ctx.font = '400 13px system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = pal.muted;
+        ctx.globalAlpha = exp;
+        ctx.textAlign = dock === 'bottom' ? 'center' : 'right';
+        ctx.fillText('没有匹配的路径 — 按 Esc 清空', dock === 'bottom' ? W / 2 : W - 54, dock === 'bottom' ? H - TASKBAR_H - 64 : (H - TASKBAR_H) / 2);
+        ctx.restore();
+        return;
+      }
+
+      layout.forEach(({ node, x, y, edgeFade }) => {
+        if (edgeFade <= 0.02) return;
+        const isActive = node.key === activeKey;
+        const targetX = dock === 'bottom' ? x : x - (isActive ? 10 : 0);
+        const targetY = dock === 'bottom' ? y - (isActive ? 10 : 0) : y;
+
+        const vis = getVis(node.key, targetX, targetY + (dock === 'bottom' ? 16 : 0));
+        const lerp = 1 - Math.exp(-15 * dt);
+        vis.x += (targetX - vis.x) * lerp;
+        vis.y += (targetY - vis.y) * lerp;
+
+        const dimOthers = activeKey && !isActive ? 0.36 : 1.0;
+        const targetAlpha = Math.min(1, exp) * edgeFade * dimOthers;
+        vis.alpha += (targetAlpha - vis.alpha) * lerp;
+
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, vis.alpha));
+
+        // 1. 单星点 vs 多星点聚合标识（一眼区分单终点 vs 含子支脉的局部 LCA 节点）
+        const dotBaseX = dock === 'bottom' ? vis.x : vis.x + 16;
+        const dotBaseY = dock === 'bottom' ? vis.y + 18 : vis.y;
+        const dotCount = node.isCluster ? Math.min(3, node.branches.length) : 1;
+        const dotColor = node.fav ? pal.fav : pal.accent;
+
+        for (let d = 0; d < dotCount; d++) {
+          const spread = (d - (dotCount - 1) / 2) * 7.5;
+          const dx = dock === 'bottom' ? dotBaseX + spread : dotBaseX;
+          const dy = dock === 'bottom' ? dotBaseY : dotBaseY + spread;
+          ctx.beginPath();
+          ctx.arc(dx, dy, isActive ? 2.9 : 2.0, 0, Math.PI * 2);
+          ctx.fillStyle = dotColor;
+          if (isActive) { ctx.shadowColor = dotColor; ctx.shadowBlur = 10; }
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+
+        // 2. 主标题文字（13px，克制字重 400→500）
+        const label = node.label;
+        ctx.font = `${isActive ? '500' : '400'} 13px ${UI_FONT_FAMILY}`;
+        ctx.fillStyle = isActive ? pal.accent : pal.muted;
+        ctx.textAlign = dock === 'bottom' ? 'center' : 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, vis.x, vis.y);
+
+        if (node.isCluster && dock === 'bottom') {
+          const w = ctx.measureText(label).width;
+          ctx.font = `400 12px ${UI_FONT_FAMILY}`;
+          ctx.fillStyle = pal.muted;
+          ctx.textAlign = 'left';
+          ctx.fillText(`·${node.branches.length}`, vis.x + w / 2 + 4, vis.y - 2);
+        }
+        ctx.restore();
+      });
+    }
+
+    // 采样三次贝塞尔曲线上某一点 (u in 0..1)
+    function cubicPoint(p0, p1, p2, p3, u) {
+      const m = 1 - u;
+      return {
+        x: m*m*m*p0.x + 3*m*m*u*p1.x + 3*m*u*u*p2.x + u*u*u*p3.x,
+        y: m*m*m*p0.y + 3*m*m*u*p1.y + 3*m*u*u*p2.y + u*u*u*p3.y
+      };
+    }
+
+    // 沿整条折线采样点数组（用于精准分段生长与拖尾流光脉冲）
+    function samplePolyline(pts, u) {
+      if (pts.length === 0) return { x: 0, y: 0 };
+      const idxF = Math.max(0, Math.min(1, u)) * (pts.length - 1);
+      const i0 = Math.floor(idxF);
+      const i1 = Math.min(pts.length - 1, i0 + 1);
+      const f = idxF - i0;
+      return {
+        x: pts[i0].x + (pts[i1].x - pts[i0].x) * f,
+        y: pts[i0].y + (pts[i1].y - pts[i0].y) * f
+      };
+    }
+
+    // 绘制一段带头部微光+尾部渐隐的「神经流光脉冲」
+    function drawFlowPulse(pts, headU, tailLen, color, width, alphaBoost = 1) {
+      const steps = 16;
+      const startU = Math.max(0, headU - tailLen);
+      if (headU <= 0.01 || startU >= 0.99) return;
+      ctx.save();
+      for (let i = 0; i < steps; i++) {
+        const u0 = startU + (headU - startU) * (i / steps);
+        const u1 = startU + (headU - startU) * ((i + 1) / steps);
+        if (u0 < 0 || u1 > 1) continue;
+        const a = samplePolyline(pts, u0);
+        const b = samplePolyline(pts, u1);
+        const progress = (i + 1) / steps; // 0=尾, 1=头
+        // 两端轻柔淡入淡出
+        const edgeEnv = Math.sin(Math.min(1, Math.max(0, headU)) * Math.PI);
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = Math.pow(progress, 1.8) * 0.85 * edgeEnv * alphaBoost;
+        ctx.lineWidth = width * (0.55 + progress * 0.75);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+      // 脉冲前端微光核
+      if (headU > 0.03 && headU < 0.98) {
+        const hp = samplePolyline(pts, headU);
+        const edgeEnv = Math.sin(headU * Math.PI);
+        ctx.globalAlpha = 0.9 * edgeEnv * alphaBoost;
+        ctx.beginPath();
+        ctx.arc(hp.x, hp.y, width * 1.1, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 7;
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    /**
+     * C1 切线连续的「并流散锋呼吸光丝」：
+     * - 所有丝枝在起点共享同一柔和出发切线（先自然并流成一束，再如毛笔散锋/水流分股般无折角舒展），
+     *   数学上严格消除任何尖锐转折点与僵硬鱼刺；
+     * - 控制点叠加轻微共舞呼吸微风，首尾锚定稳固；
+     * - 保留非同步拖尾流光脉冲，悬停时流光提速清澈流向该支脉末梢。
+     */
+    function drawOrganicTendrilTree(rootPt, tips, hoveredBi, grow, pal, axis) {
+      if (tips.length === 0) return;
+
+      const primePeriods = [3.1, 4.4, 5.7, 3.8, 4.9];
+      const primeOffsets = [0.12, 0.56, 0.84, 0.35, 0.72];
+
+      // 整束光丝共享的基础缓慢呼吸微风（让各分支像同一股水流里的丝线一样自然呼应）
+      const sharedBreeze = Math.sin(t * 0.9) * 2.2;
+
+      tips.forEach((tip, bi) => {
+        const isHov = bi === hoveredBi;
+        const dx = tip.x - rootPt.x;
+        const dy = tip.y - rootPt.y;
+
+        // 每条丝枝各自的细腻相位差异（极柔和，不制造扭曲折角）
+        const localSway = Math.sin(t * (1.15 + bi * 0.22) + bi * 1.9) * 2.1;
+
+        let p1, p2;
+        if (axis === 'right') {
+          // 起点切线严格水平向左（与主节点文字轴线完全平顺衔接，先并流一段再优雅散开）
+          // 不同分支的并流长度略有错落（0.38 ~ 0.52），形成自然的先后分流层次而无任何折角！
+          const mergeRatio = 0.38 + (bi % 3) * 0.065;
+          p1 = {
+            x: rootPt.x + dx * mergeRatio,
+            y: rootPt.y + sharedBreeze * 0.45
+          };
+          // 终点切线同样严格水平接入文字端点，呈现极致优雅的丝绸 S 弧
+          p2 = {
+            x: tip.x - dx * 0.32,
+            y: tip.y + localSway + (isHov ? Math.max(-3, Math.min(3, (mouse.y - tip.y) * 0.1)) : 0)
+          };
+        } else {
+          // 底部模式：起点切线垂直向上并流，再柔和弯向各支脉
+          const mergeRatio = 0.40 + (bi % 3) * 0.065;
+          p1 = {
+            x: rootPt.x + sharedBreeze * 0.45,
+            y: rootPt.y + dy * mergeRatio
+          };
+          p2 = {
+            x: tip.x - dx * 0.35 + localSway,
+            y: tip.y
+          };
+        }
+
+        const steps = 32;
+        const pts = [];
+        for (let i = 0; i <= steps; i++) {
+          pts.push(cubicPoint(rootPt, p1, p2, tip, i / steps));
+        }
+
+        // 错峰丝滑抽芽生长
+        const branchGrow = Math.max(0, Math.min(1, grow * 1.22 - bi * 0.08));
+        if (branchGrow <= 0.02) return;
+
+        const maxIdx = Math.max(1, Math.floor(branchGrow * steps));
+        ctx.save();
+        ctx.beginPath();
+        for (let i = 0; i <= maxIdx; i++) {
+          if (i === 0) ctx.moveTo(pts[i].x, pts[i].y);
+          else ctx.lineTo(pts[i].x, pts[i].y);
+        }
+
+        // 沿光丝从根部到末梢的自然渐变（根部轻融、中段柔韧、末梢细腻）
+        const grad = ctx.createLinearGradient(rootPt.x, rootPt.y, tip.x, tip.y);
+        if (isHov) {
+          grad.addColorStop(0, pal.stem);
+          grad.addColorStop(0.45, pal.sub);
+          grad.addColorStop(1, pal.accent);
+        } else {
+          grad.addColorStop(0, 'rgba(0,0,0,0)');
+          grad.addColorStop(0.18, pal.stem);
+          grad.addColorStop(0.85, pal.stem);
+          grad.addColorStop(1, pal.sub);
+        }
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = isHov ? 1.05 : 0.78;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        // 极克制的末梢微点（悬停时轻盈亮起）
+        const curTip = pts[maxIdx];
+        ctx.beginPath();
+        ctx.arc(curTip.x, curTip.y, isHov ? 1.9 : 1.2, 0, Math.PI * 2);
+        ctx.fillStyle = isHov ? pal.accent : pal.stem;
+        if (isHov) { ctx.shadowColor = pal.accent; ctx.shadowBlur = 7; }
+        ctx.fill();
+        ctx.restore();
+
+        // 非同步液态流光脉冲（沿完美 C1 光滑曲线流动，零折点卡顿）
+        if (branchGrow > 0.85) {
+          const period = isHov ? 1.5 : primePeriods[bi % primePeriods.length];
+          const offset = primeOffsets[bi % primeOffsets.length];
+          const cycle = ((t / period) + offset) % 1;
+          const activeRatio = isHov ? 0.90 : 0.52;
+          if (cycle < activeRatio) {
+            const headU = cycle / activeRatio;
+            drawFlowPulse(
+              pts,
+              headU,
+              isHov ? 0.25 : 0.16,
+              isHov ? pal.accent : pal.sub,
+              isHov ? 1.3 : 0.9,
+              isHov ? 0.95 : 0.62
+            );
+          }
+        }
+      });
+    }
+
+    // 绘制悬停后向上（或向左）无框生长的「子支脉」与「逐段可点空气面包屑」
+    function drawSubBranchesOrBreadcrumbs(entry, pal, alpha) {
+      const { node, x, y } = entry;
+      const vis = getVis(node.key, x, y);
+
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+
+      if (dock === 'bottom') {
+        const anchorX = Math.max(120, Math.min(W - 120, vis.x));
+        const alignLeftSide = anchorX > W * 0.62;
+        const baseY = vis.y - 14;
+
+        if (node.isCluster) {
+          const branchCount = node.branches.length;
+          const rootY = baseY - 26;
+          const dir = alignLeftSide ? -1 : 1;
+
+          // 顶部公共根（每一段均可独立点击）
+          drawClickableSegments(
+            node.rootParts,
+            anchorX,
+            rootY - branchCount * 26 - 10,
+            pal,
+            'center',
+            true
+          );
+
+          const tips = [];
+          const hoveredBi = (hoveredHit && hoveredHit.type === 'branch') ? hoveredHit.bi : -1;
+
+          node.branches.forEach((br, bi) => {
+            const by = rootY - bi * 26;
+            const slideY = by + (1 - alpha) * 8;
+            // 给每条支脉轻微的水平错落感，让发叉呼吸丝枝更自然
+            const tipX = anchorX + dir * (22 + (bi % 2) * 8);
+            tips.push({ x: tipX, y: slideY });
+
+            drawBranchRowHorizontal(
+              node.rootParts,
+              br,
+              branchStyle === 'tendril' ? tipX : anchorX,
+              slideY,
+              pal,
+              bi,
+              alignLeftSide
+            );
+          });
+
+          if (branchStyle === 'tendril') {
+            drawOrganicTendrilTree({ x: anchorX, y: baseY + 2 }, tips, hoveredBi, alpha, pal, 'bottom');
+          }
+        } else {
+          drawClickableSegments(node.rootParts, anchorX, baseY - 14 + (1 - alpha) * 8, pal, 'center', false);
+        }
+      } else {
+        // 右侧边缘模式：拉宽丝枝舒展空间 + 文字顺着极柔和的弧面微微错落（告别死板垂直一堵墙）
+        const labelW = measureMainLabelWidth(node.label);
+        const stemStartX = vis.x - labelW - 12;
+        const tendrilGap = branchStyle === 'tendril' ? 76 : 22;
+        const rightEdgeX = stemStartX - tendrilGap;
+        const anchorY = Math.max(98, Math.min(H - TASKBAR_H - 68, vis.y));
+
+        if (node.isCluster) {
+          const count = node.branches.length;
+          const rowGap = branchStyle === 'tendril' ? 30 : 26;
+          const startY = anchorY - ((count - 1) * rowGap) / 2;
+
+          // 上方公共根路径：逐段可点击
+          drawClickableSegments(
+            node.rootParts,
+            rightEdgeX + (1 - alpha) * 8,
+            startY - 26,
+            pal,
+            'right',
+            true
+          );
+
+          const tips = [];
+          const hoveredBi = (hoveredHit && hoveredHit.type === 'branch') ? hoveredHit.bi : -1;
+
+          node.branches.forEach((br, bi) => {
+            const by = startY + bi * rowGap;
+            // 极柔和的弧面错落：靠近垂直中心的支脉略微舒展向外（+0..12px），上下轻收，让文字与流动丝线浑然一体
+            const normOffset = count > 1 ? ((bi / (count - 1)) * 2 - 1) : 0; // -1..1
+            const arcOffset = branchStyle === 'tendril' ? (1 - normOffset * normOffset) * 14 : 0;
+            const bx = rightEdgeX - arcOffset + (1 - alpha) * 10;
+            tips.push({ x: bx + 10, y: by });
+            drawBranchRowRightDocked(node.rootParts, br, bx, by, pal, bi);
+          });
+
+          if (branchStyle === 'tendril') {
+            drawOrganicTendrilTree({ x: stemStartX, y: vis.y }, tips, hoveredBi, alpha, pal, 'right');
+          }
+        } else {
+          const parentParts = node.rootParts.slice(0, -1);
+          if (parentParts.length > 0) {
+            const crumbRightX = stemStartX - 10 + (1 - alpha) * 8;
+            drawClickableSegments(parentParts, crumbRightX, vis.y, pal, 'right', false, true);
+          }
+        }
+      }
+
+      if (mouse.draggingFile) {
+        ctx.font = '500 12px system-ui, sans-serif';
+        ctx.fillStyle = pal.fav;
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          hoveredHit ? `松手归档 → ${hoveredHit.label}` : `松手归档 → ${node.label}`,
+          dock === 'bottom' ? vis.x : vis.x - 140,
+          dock === 'bottom' ? vis.y - 125 : vis.y - 54
+        );
+      }
+      ctx.restore();
+    }
+
+    // 绘制一条支脉（统一 12px / 400 字重，未悬停时所有目录段亮度完全均匀，绝不抢夺注意力）
+    function drawBranchRowHorizontal(rootParts, br, anchorX, y, pal, bi, alignLeftSide) {
+      ctx.font = `400 12px ${UI_FONT_FAMILY}`;
+      const sep = ' / ';
+      const sepW = ctx.measureText(sep).width;
+      const segWidths = br.relParts.map(s => ctx.measureText(s).width);
+      const totalSegW = segWidths.reduce((a, b) => a + b, 0) + Math.max(0, br.relParts.length - 1) * sepW;
+
+      let cursorX = alignLeftSide
+        ? Math.max(20, anchorX - 10 - totalSegW)
+        : anchorX + 10;
+
+      if (alignLeftSide) {
+        ctx.save();
+        ctx.font = `400 12px ${UI_FONT_FAMILY}`;
+        ctx.fillStyle = pal.muted;
+        ctx.globalAlpha *= 0.55;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(br.time, cursorX - 10, y);
+        ctx.restore();
+      }
+
+      br.relParts.forEach((seg, si) => {
+        ctx.font = `400 12px ${UI_FONT_FAMILY}`;
+        if (si > 0) {
+          ctx.fillStyle = pal.muted;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(sep, cursorX, y);
+          cursorX += sepW;
+        }
+        const targetPath = br.isRootSelf
+          ? br.full
+          : joinParts([...rootParts, ...br.relParts.slice(0, si + 1)]);
+        const textW = segWidths[si];
+        const rect = { x: cursorX - 3, y: y - 11, w: textW + 6, h: 22, path: targetPath, label: seg, type: 'branch', bi };
+        activeHitRects.push(rect);
+
+        const isSegHover = hoveredHit && hoveredHit.path === targetPath && hoveredHit.type === 'branch' && hoveredHit.bi === bi;
+        // 统一柔和亮度（pal.sub），只有真正悬停的那一段才亮起，避免末端更亮抢夺注意力
+        ctx.fillStyle = isSegHover ? pal.accent : pal.sub;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(seg, cursorX, y);
+
+        if (isSegHover) {
+          ctx.strokeStyle = pal.accent;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(cursorX, y + 8);
+          ctx.lineTo(cursorX + textW, y + 8);
+          ctx.stroke();
+        }
+        cursorX += textW;
+      });
+
+      if (!alignLeftSide) {
+        ctx.save();
+        ctx.font = `400 12px ${UI_FONT_FAMILY}`;
+        ctx.fillStyle = pal.muted;
+        ctx.globalAlpha *= 0.55;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(br.time, cursorX + 10, y);
+        ctx.restore();
+      }
+    }
+
+    // 右侧边缘模式：统一严格右对齐，统一 12px / 400 字重，未悬停时各段亮度完全一致
+    function drawBranchRowRightDocked(rootParts, br, rightX, y, pal, bi) {
+      ctx.font = `400 12px ${UI_FONT_FAMILY}`;
+      const sep = ' / ';
+      const sepW = ctx.measureText(sep).width;
+      const segWidths = br.relParts.map(s => ctx.measureText(s).width);
+      const totalW = segWidths.reduce((a, b) => a + b, 0) + Math.max(0, br.relParts.length - 1) * sepW;
+
+      let cursorX = Math.max(24, rightX - totalW);
+
+      br.relParts.forEach((seg, si) => {
+        ctx.font = `400 12px ${UI_FONT_FAMILY}`;
+        if (si > 0) {
+          ctx.fillStyle = pal.muted;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(sep, cursorX, y);
+          cursorX += sepW;
+        }
+        const targetPath = br.isRootSelf
+          ? br.full
+          : joinParts([...rootParts, ...br.relParts.slice(0, si + 1)]);
+        const textW = segWidths[si];
+        const rect = { x: cursorX - 3, y: y - 11, w: textW + 6, h: 22, path: targetPath, label: seg, type: 'branch', bi };
+        activeHitRects.push(rect);
+
+        const isSegHover = hoveredHit && hoveredHit.path === targetPath && hoveredHit.type === 'branch' && hoveredHit.bi === bi;
+        ctx.fillStyle = isSegHover ? pal.accent : pal.sub;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(seg, cursorX, y);
+
+        if (isSegHover) {
+          ctx.strokeStyle = pal.accent;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(cursorX, y + 8);
+          ctx.lineTo(cursorX + textW, y + 8);
+          ctx.stroke();
+        }
+        cursorX += textW;
+      });
+    }
+
+    // 绘制逐段可点击的「空气面包屑」：统一与主UI相同的字体家族，12px / 400 字重，干净克制
+    function drawClickableSegments(parts, anchorX, y, pal, align, isSubtleHeader, trailingSep = false) {
+      ctx.font = `400 12px ${UI_FONT_FAMILY}`;
+      const sep = ' › ';
+      const sepW = ctx.measureText(sep).width;
+      const widths = parts.map(p => ctx.measureText(p).width);
+      const totalW = widths.reduce((a, b) => a + b, 0) + sepW * Math.max(0, parts.length - 1) + (trailingSep ? sepW : 0);
+
+      let cursorX = align === 'center' ? anchorX - totalW / 2 : anchorX - totalW;
+      cursorX = Math.max(20, Math.min(W - totalW - 20, cursorX));
+
+      parts.forEach((seg, idx) => {
+        if (idx > 0) {
+          ctx.fillStyle = pal.muted;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(sep, cursorX, y);
+          cursorX += sepW;
+        }
+        const targetPath = joinParts(parts.slice(0, idx + 1));
+        const w = widths[idx];
+        const rect = { x: cursorX - 2, y: y - 11, w: w + 4, h: 22, path: targetPath, label: seg, type: 'crumb' };
+        activeHitRects.push(rect);
+
+        const isHov = hoveredHit && hoveredHit.path === targetPath && hoveredHit.type === 'crumb';
+        ctx.fillStyle = isHov ? pal.accent : (idx === parts.length - 1 && !isSubtleHeader && !trailingSep ? pal.sub : pal.muted);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(seg, cursorX, y);
+
+        if (isHov) {
+          ctx.strokeStyle = pal.accent;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(cursorX, y + 8);
+          ctx.lineTo(cursorX + w, y + 8);
+          ctx.stroke();
+        }
+        cursorX += w;
+      });
+
+      if (trailingSep) {
+        ctx.fillStyle = pal.muted;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(sep, cursorX, y);
+      }
+    }
+
+    // 超出 6 席时，光波两端呈现极克制的水流指示微点（绝不画丑陋滚动条）
+    function drawScrollHint(pal, exp) {
+      if (waveNodes.length <= VISIBLE_SLOTS) return;
+      const maxScroll = waveNodes.length - VISIBLE_SLOTS;
+      const canPrev = scrollSpring.val > 0.08;
+      const canNext = scrollSpring.val < maxScroll - 0.08;
+
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, exp) * 0.55;
+      ctx.font = '400 12px ui-monospace, Consolas, monospace';
+      ctx.fillStyle = pal.muted;
+      ctx.textBaseline = 'middle';
+
+      if (dock === 'bottom') {
+        const y = H - TASKBAR_H - 60;
+        if (canPrev) { ctx.textAlign = 'left';  ctx.fillText('‹', 24, y); }
+        if (canNext) { ctx.textAlign = 'right'; ctx.fillText('›', W - 24, y); }
+
+        // 极细的水流微进度线（仅 36px 宽，贴于最底微光处）
+        const barW = 48;
+        const barX = W / 2 - barW / 2;
+        const barY = H - TASKBAR_H - 6;
+        ctx.fillStyle = pal.lines[2];
+        ctx.fillRect(barX, barY, barW, 1.5);
+        const thumbW = Math.max(12, barW * (VISIBLE_SLOTS / waveNodes.length));
+        const ratio = maxScroll > 0 ? scrollSpring.val / maxScroll : 0;
+        ctx.fillStyle = pal.lines[0];
+        ctx.fillRect(barX + (barW - thumbW) * ratio, barY, thumbW, 1.5);
+      } else {
+        const x = W - 66;
+        if (canPrev) { ctx.textAlign = 'right'; ctx.fillText('˄', x, 26); }
+        if (canNext) { ctx.textAlign = 'right'; ctx.fillText('˅', x, H - TASKBAR_H - 26); }
+      }
+      ctx.restore();
+    }
+
+    function drawFloatingSearch(pal, exp) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, exp);
+      ctx.font = '400 15px ui-monospace, SFMono-Regular, Consolas, monospace';
+      ctx.fillStyle = pal.accent;
+      ctx.textAlign = 'center';
+      const y = dock === 'bottom' ? H - TASKBAR_H - 134 : 38;
+      const x = dock === 'bottom' ? W / 2 : W - 150;
+      const blink = Math.floor(t * 2.4) % 2 === 0 ? '▏' : '';
+      ctx.fillText(`/${searchQuery}${blink}`, x, y);
+      ctx.restore();
+    }
+
+    function drawFeedbackWhisper(pal) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, feedbackAlpha);
+      ctx.font = '400 12px ui-monospace, SFMono-Regular, Consolas, monospace';
+      ctx.fillStyle = pal.accent;
+      ctx.textAlign = 'center';
+      ctx.fillText(feedbackText, W / 2, 24);
+      ctx.restore();
+    }
+
+    // =========================================================================
+    //  3. 交互事件绑定（点击 / 滚轮水流 / 右键收藏 / 盲打 / 拖放归档）
+    // =========================================================================
+    canvas.addEventListener('mousemove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      mouse.x = e.clientX - rect.left;
+      mouse.y = e.clientY - rect.top;
+      mouse.inside = true;
+    });
+    canvas.addEventListener('mouseleave', () => { mouse.inside = false; });
+
+    // 滚轮顺波流淌
+    canvas.addEventListener('wheel', (e) => {
+      if (expandSpring.val < 0.2 || waveNodes.length <= VISIBLE_SLOTS) return;
+      e.preventDefault();
+      const delta = (Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX) > 0 ? 1 : -1;
+      const maxScroll = Math.max(0, waveNodes.length - VISIBLE_SLOTS);
+      scrollSpring.target = Math.max(0, Math.min(maxScroll, scrollSpring.target + delta * 1.0));
+      activeKey = null;
+      branchOpenAnim = 0;
+    }, { passive: false });
+
+    canvas.addEventListener('click', () => {
+      const ratio = dock === 'bottom' ? (mouse.x / W) : (mouse.y / (H - TASKBAR_H));
+      // 优先命中细粒度子支脉或空气面包屑段
+      if (hoveredHit) {
+        spawnRipple(ratio, 1.35);
+        document.getElementById('activePathDisplay').textContent = hoveredHit.path;
+        triggerFeedback(`→ ${hoveredHit.path}`);
+        searchQuery = '';
+        activeKey = null;
+        expandSpring.target = 0;
+        return;
+      }
+      // 点击一级光波主节点本身：单点直达，聚合点默认进最近活跃子目录（也可进根）
+      if (activeKey) {
+        const node = waveNodes.find(n => n.key === activeKey);
+        if (!node) return;
+        const target = node.isCluster ? node.branches[0].full : node.rootPath;
+        spawnRipple(ratio, 1.35);
+        document.getElementById('activePathDisplay').textContent = target;
+        triggerFeedback(node.isCluster ? `→ 最近活跃分支 ${target}` : `→ ${target}`);
+        searchQuery = '';
+        activeKey = null;
+        expandSpring.target = 0;
+      }
+    });
+
+    canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (!activeKey) return;
+      const node = waveNodes.find(n => n.key === activeKey);
+      if (!node) return;
+      const nextFav = !node.fav;
+      const ids = new Set(node.branches.map(b => b.id));
+      rawRecords.forEach(r => { if (ids.has(r.id)) r.fav = nextFav; });
+      recomputeNodes();
+      const ratio = dock === 'bottom' ? (mouse.x / W) : (mouse.y / (H - TASKBAR_H));
+      spawnRipple(ratio, 0.85);
+      triggerFeedback(nextFav ? `★ 已将「${node.label}」定锚至左侧常驻区` : `已取消收藏「${node.label}」`);
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (expandSpring.val < 0.25 && searchQuery.length === 0) return;
+      if (e.key === 'Escape') {
+        searchQuery = '';
+        activeKey = null;
+        recomputeNodes();
+        expandSpring.target = 0;
+        return;
+      }
+      if (e.key === 'Backspace') {
+        searchQuery = searchQuery.slice(0, -1);
+        recomputeNodes();
+        return;
+      }
+      if (e.key === 'Enter') {
+        const targetNode = waveNodes.find(n => n.key === activeKey) || waveNodes[0];
+        if (targetNode) {
+          const p = targetNode.branches[0].full;
+          spawnRipple(0.5, 1.3);
+          document.getElementById('activePathDisplay').textContent = p;
+          triggerFeedback(`→ ${p}`);
+          searchQuery = '';
+          activeKey = null;
+          recomputeNodes();
+        }
+        return;
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        searchQuery += e.key;
+        activeKey = null;
+        scrollSpring.target = 0;
+        recomputeNodes();
+      }
+    });
+
+    // 拖拽文件归档（既可拖到一级节点，也可悬停展开支脉后精准丢进某条子目录！）
+    const dragDoc = document.getElementById('dragDoc');
+    dragDoc.addEventListener('dragstart', (e) => {
+      mouse.draggingFile = true;
+      e.dataTransfer.setData('text/plain', 'notes.md');
+    });
+    dragDoc.addEventListener('dragend', () => { mouse.draggingFile = false; });
+
+    canvas.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      mouse.x = e.clientX - rect.left;
+      mouse.y = e.clientY - rect.top;
+      mouse.inside = true;
+      mouse.draggingFile = true;
+    });
+    canvas.addEventListener('drop', (e) => {
+      e.preventDefault();
+      mouse.draggingFile = false;
+      const ratio = dock === 'bottom' ? (mouse.x / W) : (mouse.y / (H - TASKBAR_H));
+      const dest = hoveredHit
+        ? hoveredHit.path
+        : (waveNodes.find(n => n.key === activeKey)?.branches[0]?.full || waveNodes[0]?.rootPath);
+      if (dest) {
+        spawnRipple(ratio, 1.65);
+        triggerFeedback(`已静默归档 notes.md → ${dest}`);
+      }
+    });
+
+    // =========================================================================
+    //  4. 顶部实测按钮：直观演示「单点变聚合」与「今日杂目录滚轮水流」
+    // =========================================================================
+    document.getElementById('btnDock').addEventListener('click', (e) => {
+      dock = dock === 'bottom' ? 'right' : 'bottom';
+      e.target.textContent = dock === 'bottom' ? '位置：底部' : '位置：右侧';
+      const guide = document.getElementById('subtleGuide');
+      guide.textContent = dock === 'bottom' ? '↓ 移向底边光波 · 滚轮顺波流淌' : '→ 移向右侧光波 · 滚轮顺波流淌';
+      guide.style.opacity = '0.55';
+      activeKey = null;
+      crestSpring.val = dock === 'bottom' ? W * 0.5 : (H - TASKBAR_H) * 0.5;
+      spawnRipple(0.5, 1.0);
+    });
+
+    document.getElementById('btnTheme').addEventListener('click', (e) => {
+      darkDesktop = !darkDesktop;
+      e.target.textContent = darkDesktop ? '桌面：暗色' : '桌面：浅色';
+      stage.classList.toggle('stage-dark', darkDesktop);
+      stage.classList.toggle('stage-light', !darkDesktop);
+      document.body.classList.toggle('page-light', !darkDesktop);
+    });
+
+    document.getElementById('btnPalette').addEventListener('click', (e) => {
+      paletteIdx = (paletteIdx + 1) % PALETTES.length;
+      e.target.textContent = `光波：${PALETTES[paletteIdx].name}`;
+      spawnRipple(0.5, 0.9);
+    });
+
+    document.getElementById('btnBranchStyle').addEventListener('click', (e) => {
+      branchStyle = branchStyle === 'tendril' ? 'clean' : 'tendril';
+      e.target.textContent = branchStyle === 'tendril' ? '支脉：纤细丝枝' : '支脉：纯留白';
+      spawnRipple(0.5, 0.7);
+    });
+
+    const SAME_TREE_SAMPLES = [
+      { full: 'D:\\Workspace\\Projects\\shibei\\data\\source',       hint: 'shibei 原先单点 js → 自动合并为聚合锚点 shibei ·2' },
+      { full: 'D:\\Workspace\\Projects\\Pathpilot\\src\\core',       hint: 'Pathpilot 支脉扩充为 ·3，一级光波不增席位' },
+      { full: 'D:\\资料\\高数\\第六章\\错题',                         hint: '无 .git 的普通资料目录「高数」自动扩充为 ·3' },
+      { full: 'D:\\Datasets\\COLMAP\\scene02',                       hint: 'COLMAP 原先单点 scene01 → 自动聚合成 COLMAP ·2' }
+    ];
+    let branchSampleIdx = 0;
+
+    document.getElementById('btnAddBranch').addEventListener('click', () => {
+      const sample = SAME_TREE_SAMPLES[branchSampleIdx % SAME_TREE_SAMPLES.length];
+      branchSampleIdx++;
+      const exists = rawRecords.find(r => r.full.toLowerCase() === sample.full.toLowerCase());
+      if (exists) {
+        exists.ts = ++tsCounter;
+        exists.time = '刚刚';
+      } else {
+        rawRecords.unshift({ id: 'b' + Date.now(), full: sample.full, fav: false, time: '刚刚', ts: ++tsCounter });
+      }
+      recomputeNodes();
+      spawnRipple(0.25, 1.45);
+      triggerFeedback(`✨ ${sample.hint}`);
+    });
+
+    const RANDOM_BURST = [
+      'E:\\素材\\视频剪辑\\转场音效',
+      'D:\\工作\\2026\\12月报销单',
+      'C:\\ProgramData\\Docker\\config',
+      'E:\\摄影\\2026秋\\RAW原片',
+      'D:\\Study\\Algorithm\\LeetCode',
+      'D:\\Tools\\Nginx\\conf',
+      'E:\\电子书\\计算机网络',
+      'D:\\Temp\\导出截图'
+    ];
+    let burstDone = false;
+
+    document.getElementById('btnBurst').addEventListener('click', () => {
+      RANDOM_BURST.forEach((full, idx) => {
+        if (!rawRecords.some(r => r.full.toLowerCase() === full.toLowerCase())) {
+          rawRecords.push({ id: 'm' + idx + '_' + Date.now(), full, fav: false, time: `${idx + 2}h`, ts: ++tsCounter - 30 - idx });
+        }
+      });
+      burstDone = true;
+      recomputeNodes();
+      spawnRipple(0.75, 1.5);
+      triggerFeedback('已灌入 8 个杂目录：一级光波依然恒定 6 焦点不乱，请用滚轮沿光波流淌体验');
+    });
+
+    function updateClock() {
+      const d = new Date();
+      document.getElementById('clockText').textContent =
+        String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    }
+    updateClock();
+    setInterval(updateClock, 30000);
+
+    recomputeNodes();
+    setTimeout(() => spawnRipple(0.5, 0.85), 350);
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
