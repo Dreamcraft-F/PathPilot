@@ -179,16 +179,16 @@ public partial class App : System.Windows.Application
 
         var menu = new WinForms.ContextMenuStrip();
 
-        // 停靠位置
+        // 停靠位置（新增屏幕左侧边缘选项：天然零滚动条）
         var dockMenu = new WinForms.ToolStripMenuItem("停靠位置");
         var dockRight = new WinForms.ToolStripMenuItem("屏幕右侧边缘", null, (_, _) => SwitchDock(DockEdge.Right)) { Checked = true };
+        var dockLeft = new WinForms.ToolStripMenuItem("屏幕左侧边缘（无滚动条）", null, (_, _) => SwitchDock(DockEdge.Left));
         var dockBottom = new WinForms.ToolStripMenuItem("底部任务栏上沿", null, (_, _) => SwitchDock(DockEdge.Bottom));
-        dockMenu.DropDownItems.Add(dockRight);
-        dockMenu.DropDownItems.Add(dockBottom);
+        dockMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { dockRight, dockLeft, dockBottom });
 
         // 主题模式
         var themeMenu = new WinForms.ToolStripMenuItem("主题适配");
-        var themeAdaptive = new WinForms.ToolStripMenuItem("智能随屏幕背景自适应（推荐）", null, (_, _) => SwitchTheme(ThemePreference.AutoAdaptive)) { Checked = true };
+        var themeAdaptive = new WinForms.ToolStripMenuItem("7段实时背景折射渐变（推荐）", null, (_, _) => SwitchTheme(ThemePreference.AutoAdaptive)) { Checked = true };
         var themeAuto = new WinForms.ToolStripMenuItem("跟随 Windows 系统", null, (_, _) => SwitchTheme(ThemePreference.FollowSystem));
         var themeDark = new WinForms.ToolStripMenuItem("静谧暗色", null, (_, _) => SwitchTheme(ThemePreference.Dark));
         var themeLight = new WinForms.ToolStripMenuItem("温润浅色", null, (_, _) => SwitchTheme(ThemePreference.Light));
@@ -216,6 +216,7 @@ public partial class App : System.Windows.Application
         {
             if (_renderer == null) return;
             dockRight.Checked = _renderer.Dock == DockEdge.Right;
+            dockLeft.Checked = _renderer.Dock == DockEdge.Left;
             dockBottom.Checked = _renderer.Dock == DockEdge.Bottom;
             themeAdaptive.Checked = _themePref == ThemePreference.AutoAdaptive;
             themeAuto.Checked = _themePref == ThemePreference.FollowSystem;
@@ -255,6 +256,7 @@ public partial class App : System.Windows.Application
         _overlayWindow.AutoAdaptiveTheme = pref == ThemePreference.AutoAdaptive;
         if (pref != ThemePreference.AutoAdaptive)
         {
+            _renderer.SetAdaptiveBackdrop(null, null, null);
             _renderer.IsDarkTheme = pref switch
             {
                 ThemePreference.Dark => true,

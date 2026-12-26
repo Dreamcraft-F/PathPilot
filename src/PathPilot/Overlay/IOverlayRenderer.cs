@@ -6,6 +6,7 @@ namespace PathPilot.Overlay;
 public enum DockEdge
 {
     Right,
+    Left,
     Bottom
 }
 
@@ -44,7 +45,8 @@ public interface IOverlayRenderer : IDisposable
     bool HasActiveAnimation { get; }
 
     void SetNodes(IReadOnlyList<WaveNode> nodes);
-    void UpdatePointer(float x, float y, bool insideWindow, bool draggingFile);
+    void SetAdaptiveBackdrop(SKColor[]? segLine0, SKColor[]? segLine1, SKColor[]? segGlow);
+    void UpdatePointer(float x, float y, bool insideWindow, bool draggingFile, bool mouseButtonDown);
     void HandleWheel(int delta);
     string? HandleLeftClick();
     WaveNode? HandleRightClick();

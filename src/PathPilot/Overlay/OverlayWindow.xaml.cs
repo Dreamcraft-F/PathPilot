@@ -59,6 +59,13 @@ public partial class OverlayWindow : Window
             Left = work.Right - Width;
             Top = work.Top;
         }
+        else if (_renderer.Dock == DockEdge.Left)
+        {
+            Width = Math.Min(RightDockBandWidth, work.Width * 0.45);
+            Height = work.Height;
+            Left = work.Left;
+            Top = work.Top;
+        }
         else
         {
             Width = work.Width;
@@ -66,6 +73,7 @@ public partial class OverlayWindow : Window
             Left = work.Left;
             Top = work.Bottom - Height;
         }
+        _lastBackdropSampleSeconds = -10;
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -137,22 +145,23 @@ public partial class OverlayWindow : Window
         var dt = (float)Math.Clamp(now - _lastSeconds, 0.001, 0.05);
         _lastSeconds = now;
 
-        // 通过全局光标位置实时感知靠近边缘，即便其他应用拥有焦点也能丝滑唤醒
+        // 通过全局光标位置 + 鼠标按键态实时感知，休眠态全穿透不抢滚动条，贴边 <=5px 且未按左键轻驻 100ms 即唤醒
+        var leftButtonDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
         if (NativeMethods.GetCursorPos(out var pt) && ActualWidth > 1 && ActualHeight > 1)
         {
             try
             {
                 var local = PointFromScreen(new System.Windows.Point(pt.X, pt.Y));
-                var inside = local.X >= 0 && local.X <= ActualWidth && local.Y >= 0 && local.Y <= ActualHeight;
-                _renderer.UpdatePointer((float)local.X, (float)local.Y, inside, _isDraggingFile);
+                var inside = local.X >= -2 && local.X <= ActualWidth + 2 && local.Y >= -2 && local.Y <= ActualHeight + 2;
+                _renderer.UpdatePointer((float)local.X, (float)local.Y, inside, _isDraggingFile, leftButtonDown);
             }
             catch
             {
-                _renderer.UpdatePointer(-999f, -999f, false, false);
+                _renderer.UpdatePointer(-999f, -999f, false, false, false);
             }
         }
 
-        // 每 350ms 极轻量采样一次停靠边内侧真实背景亮度（避开光波本身），自动平滑切换暗底月白 / 亮底墨灰
+        // 每 350ms 采样 7 段真实背景色，生成液态同色系折射渐变 + 文字明暗自适应
         if (AutoAdaptiveTheme && !_renderer.IsExpanded && now - _lastBackdropSampleSeconds >= 0.35 && ActualWidth > 1 && ActualHeight > 1)
         {
             _lastBackdropSampleSeconds = now;
@@ -161,12 +170,14 @@ public partial class OverlayWindow : Window
             var physTop = (int)(Top * dpi.DpiScaleY);
             var physW = (int)(ActualWidth * dpi.DpiScaleX);
             var physH = (int)(ActualHeight * dpi.DpiScaleY);
-            var lum = _backdropSampler.SampleEdgeLuminance(_renderer.Dock == DockEdge.Right, physLeft, physTop, physW, physH);
+            var sample = _backdropSampler.SampleEdgeSegments(_renderer.Dock, physLeft, physTop, physW, physH);
 
-            // 带迟滞阈值（<0.52 切暗底月白光波，>0.62 切亮底银灰光波），避免彩霞/渐变壁纸边缘反复闪烁
-            if (lum < 0.52f && !_renderer.IsDarkTheme)
+            _renderer.SetAdaptiveBackdrop(sample.SegmentLine0, sample.SegmentLine1, sample.SegmentGlow);
+
+            // 文字明暗带迟滞阈值防闪烁
+            if (sample.AverageLuminance < 0.52f && !_renderer.IsDarkTheme)
                 _renderer.IsDarkTheme = true;
-            else if (lum > 0.62f && _renderer.IsDarkTheme)
+            else if (sample.AverageLuminance > 0.62f && _renderer.IsDarkTheme)
                 _renderer.IsDarkTheme = false;
         }
 
@@ -221,7 +232,7 @@ public partial class OverlayWindow : Window
         {
             _isDraggingFile = true;
             var pos = e.GetPosition(this);
-            _renderer.UpdatePointer((float)pos.X, (float)pos.Y, true, true);
+            _renderer.UpdatePointer((float)pos.X, (float)pos.Y, true, true, true);
             e.Effects = System.Windows.DragDropEffects.Move;
         }
         else
