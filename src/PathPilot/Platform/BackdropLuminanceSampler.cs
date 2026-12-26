@@ -109,18 +109,28 @@ public sealed class BackdropLuminanceSampler
     {
         RgbToHsl(r / 255f, g / 255f, b / 255f, out var h, out var s, out _);
 
-        // 铁律 1：保留背景同色系色相，但将饱和度严格压缩至 <= 0.28（莫兰迪微光染色，杜绝廉价荧光彩虹）
-        var refractedS = MathF.Min(s * 0.58f, 0.28f);
+        // 铁律 1：保留彩色/暗色背景的同色系折射；若背景是纯白/极淡中性灰 (lum>0.82 且 s<0.08)，
+        // 注入一丝极克制的冷钛银蓝微色偏 (212°, S=18%)，避免纯白背景上出现沉闷的“水泥灰”感。
+        float refractedS;
+        if (lum > 0.80f && s < 0.08f)
+        {
+            h = 212f / 360f;
+            refractedS = 0.18f;
+        }
+        else
+        {
+            refractedS = MathF.Min(s * 0.58f, 0.28f);
+        }
 
-        // 铁律 2：亮度与背景对立拉开清晰度，在 0.45..0.60 之间平滑过渡避免断层
-        var darkWeight = 1f - SmoothStep(0.45f, 0.62f, lum);
-        var darkL = 0.84f + (1f - Math.Clamp(lum, 0f, 1f)) * 0.09f;     // 暗底段：84%..93% 珍珠月光
-        var lightL = 0.44f - Math.Clamp(lum - 0.5f, 0f, 0.5f) * 0.14f;  // 亮底段：37%..44% 温润银雾
+        // 铁律 2：暗色/彩色背景保留珍珠月光高明度 (84%..93%)；纯白亮底适度提轻至通透冰银 (50%..56%)
+        var darkWeight = 1f - SmoothStep(0.46f, 0.68f, lum);
+        var darkL = 0.85f + (1f - Math.Clamp(lum, 0f, 1f)) * 0.08f;
+        var lightL = 0.56f - Math.Clamp(lum - 0.65f, 0f, 0.35f) * 0.12f;
         var refractedL = lightL + (darkL - lightL) * darkWeight;
 
-        var alpha0 = (byte)(162 + 48 * darkWeight);
-        var alpha1 = (byte)(76 + 26 * darkWeight);
-        var alphaG = (byte)(38 + 52 * darkWeight);
+        var alpha0 = (byte)(156 + 56 * darkWeight);
+        var alpha1 = (byte)(72 + 30 * darkWeight);
+        var alphaG = (byte)(44 + 48 * darkWeight);
 
         HslToRgb(h, refractedS, refractedL, out var rr, out var gg, out var bb);
         c0 = new SKColor(rr, gg, bb, alpha0);

@@ -18,7 +18,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     private const float SideTopSafeZone = 86f;
     private const float SideBottomSafeZone = 54f;
     private const float EdgeWakeBandPx = 5f;
-    private const float EdgeWakeDwellSec = 0.10f;
+    private const float EdgeWakeDwellSec = 0.025f; // 极速 25ms 轻触唤醒，兼顾防误触与丝滑跟手
 
     private sealed class Spring
     {
@@ -689,39 +689,46 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
     private void DrawAmbientAura(SKCanvas canvas, WavePalette pal, float exp, float width, float height)
     {
-        var extra = _activeKey != null ? 105f * _branchOpenAnim : 0f;
+        // 统一恒定的无边界局部空气柔雾（不随悬停不同节点忽大忽小），且在顶部安全区自然淡出，绝不糊白右上角关闭按钮
         var f = Math.Min(1f, exp);
         _reusePaint.Style = SKPaintStyle.Fill;
 
         if (Dock == DockEdge.Bottom)
         {
-            var band = Math.Min(height, 185f + extra);
+            var band = Math.Min(height, 215f);
             using var shader = SKShader.CreateLinearGradient(
                 new SKPoint(0, height - band), new SKPoint(0, height),
-                new[] { pal.AuraBase.WithAlpha(0), pal.AuraBase.WithAlpha((byte)(118 * f)), pal.AuraBase.WithAlpha((byte)(232 * f)) },
-                new[] { 0f, 0.52f, 1f }, SKShaderTileMode.Clamp);
+                new[] { pal.AuraBase.WithAlpha(0), pal.AuraBase.WithAlpha((byte)(128 * f)), pal.AuraBase.WithAlpha((byte)(224 * f)) },
+                new[] { 0f, 0.48f, 1f }, SKShaderTileMode.Clamp);
             _reusePaint.Shader = shader;
             canvas.DrawRect(0, height - band, width, band, _reusePaint);
         }
-        else if (Dock == DockEdge.Right)
-        {
-            var band = Math.Min(width, 255f + extra * 1.95f);
-            using var shader = SKShader.CreateLinearGradient(
-                new SKPoint(width - band, 0), new SKPoint(width, 0),
-                new[] { pal.AuraBase.WithAlpha(0), pal.AuraBase.WithAlpha((byte)(138 * f)), pal.AuraBase.WithAlpha((byte)(234 * f)) },
-                new[] { 0f, 0.45f, 1f }, SKShaderTileMode.Clamp);
-            _reusePaint.Shader = shader;
-            canvas.DrawRect(width - band, 0, band, height, _reusePaint);
-        }
         else
         {
-            var band = Math.Min(width, 255f + extra * 1.95f);
-            using var shader = SKShader.CreateLinearGradient(
-                new SKPoint(band, 0), new SKPoint(0, 0),
-                new[] { pal.AuraBase.WithAlpha(0), pal.AuraBase.WithAlpha((byte)(138 * f)), pal.AuraBase.WithAlpha((byte)(234 * f)) },
-                new[] { 0f, 0.45f, 1f }, SKShaderTileMode.Clamp);
+            // 使用椭圆形径向空气柔雾覆盖中段节点区域：左右柔和消散、上下自然淡出（绝不盖住右上角 — □ ×）
+            var cx = Dock == DockEdge.Right ? width + 20f : -20f;
+            var cy = height * 0.54f;
+            var rx = Math.Min(width, 390f);
+            var ry = Math.Max(220f, height * 0.46f);
+
+            canvas.Save();
+            canvas.Translate(cx, cy);
+            canvas.Scale(1f, ry / rx);
+            using var shader = SKShader.CreateRadialGradient(
+                new SKPoint(0, 0),
+                rx,
+                new[]
+                {
+                    pal.AuraBase.WithAlpha((byte)(226 * f)),
+                    pal.AuraBase.WithAlpha((byte)(172 * f)),
+                    pal.AuraBase.WithAlpha((byte)(68 * f)),
+                    pal.AuraBase.WithAlpha(0)
+                },
+                new[] { 0f, 0.42f, 0.74f, 1f },
+                SKShaderTileMode.Clamp);
             _reusePaint.Shader = shader;
-            canvas.DrawRect(0, 0, band, height, _reusePaint);
+            canvas.DrawCircle(0, 0, rx, _reusePaint);
+            canvas.Restore();
         }
         _reusePaint.Shader = null;
     }

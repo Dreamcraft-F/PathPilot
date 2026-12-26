@@ -21,6 +21,8 @@ public partial class OverlayWindow : Window
     private double _lastIdlePaintSeconds;
     private double _lastBackdropSampleSeconds = -10;
     private bool _isDraggingFile;
+    private IntPtr _hwnd = IntPtr.Zero;
+    private bool _isClickThroughApplied;
     private HwndSource? _hwndSource;
 
     public bool AutoAdaptiveTheme { get; set; } = true;
@@ -78,16 +80,29 @@ public partial class OverlayWindow : Window
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var exStyle = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
-        // TOOLWINDOW: 不出现在 Alt+Tab；NOACTIVATE: 点击不抢占当前前台软件焦点
+        _hwnd = new WindowInteropHelper(this).Handle;
+        var exStyle = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE);
+        // 初始即附带 WS_EX_TRANSPARENT（内核级 100% 鼠标穿透，绝不拦截底层浏览器滚动条）
         NativeMethods.SetWindowLong(
-            hwnd,
+            _hwnd,
             NativeMethods.GWL_EXSTYLE,
-            exStyle | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE);
+            exStyle | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TRANSPARENT);
+        _isClickThroughApplied = true;
 
-        _hwndSource = HwndSource.FromHwnd(hwnd);
+        _hwndSource = HwndSource.FromHwnd(_hwnd);
         _hwndSource?.AddHook(WndProc);
+    }
+
+    private void SetClickThrough(bool clickThrough)
+    {
+        if (_hwnd == IntPtr.Zero || _isClickThroughApplied == clickThrough) return;
+        var exStyle = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE);
+        if (clickThrough)
+            exStyle |= NativeMethods.WS_EX_TRANSPARENT;
+        else
+            exStyle &= ~NativeMethods.WS_EX_TRANSPARENT;
+        NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE, exStyle);
+        _isClickThroughApplied = clickThrough;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -145,8 +160,9 @@ public partial class OverlayWindow : Window
         var dt = (float)Math.Clamp(now - _lastSeconds, 0.001, 0.05);
         _lastSeconds = now;
 
-        // 通过全局光标位置 + 鼠标按键态实时感知，休眠态全穿透不抢滚动条，贴边 <=5px 且未按左键轻驻 100ms 即唤醒
+        // 通过全局光标位置 + 鼠标按键态实时感知，并动态切换内核级 WS_EX_TRANSPARENT 实现 100% 真穿透
         var leftButtonDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
+        var pointerInteractive = false;
         if (NativeMethods.GetCursorPos(out var pt) && ActualWidth > 1 && ActualHeight > 1)
         {
             try
@@ -154,12 +170,17 @@ public partial class OverlayWindow : Window
                 var local = PointFromScreen(new System.Windows.Point(pt.X, pt.Y));
                 var inside = local.X >= -2 && local.X <= ActualWidth + 2 && local.Y >= -2 && local.Y <= ActualHeight + 2;
                 _renderer.UpdatePointer((float)local.X, (float)local.Y, inside, _isDraggingFile, leftButtonDown);
+                pointerInteractive = inside && _renderer.IsPointInteractive(
+                    (float)local.X, (float)local.Y, (float)ActualWidth, (float)ActualHeight);
             }
             catch
             {
                 _renderer.UpdatePointer(-999f, -999f, false, false, false);
             }
         }
+
+        // 关键修复：对于 WPF Layered 透明窗口，必须动态切换 WS_EX_TRANSPARENT 才能让点击 100% 穿透给浏览器滚动条
+        SetClickThrough(!pointerInteractive && !_isDraggingFile);
 
         // 每 350ms 采样 7 段真实背景色，生成液态同色系折射渐变 + 文字明暗自适应
         if (AutoAdaptiveTheme && !_renderer.IsExpanded && now - _lastBackdropSampleSeconds >= 0.35 && ActualWidth > 1 && ActualHeight > 1)
