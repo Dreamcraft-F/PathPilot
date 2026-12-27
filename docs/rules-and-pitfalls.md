@@ -1,6 +1,6 @@
-# PathPilot v2 · 开发铁律、视觉红线与防坑录
+# PathPilot · 开发铁律、视觉红线与防坑录
 
-> 本文件汇总 PathPilot v1 实战踩坑教训与 v2 设计定案铁律。后续任何迭代与 AI 协作必须严格遵守，防止风格跑偏与老 Bug 复发。
+> 本文件汇总 PathPilot 实战踩坑教训与设计定案铁律。后续任何迭代（官网、方向 B/C 或功能维护）必须严格遵守，防止风格跑偏与老 Bug 复发。
 
 ---
 
@@ -35,12 +35,12 @@
 | 2 | **软删除路径永远无法复活**（查到 `deleted` 记录只改计数不改状态） | 路径入库一律走 `UPSERT`，强制写 `is_deleted = 0` |
 | 3 | **路径强转小写破坏展示 + 盘符根目录 `D:\` 被截成 `d:`** | 数据库严格分离 `norm_path`（比较键）与 `display_path`（原样展示）；盘符根目录统一保留尾随 `\`（`D:\`） |
 | 4 | **Win11 多标签资源管理器永远只抓到第 1 个标签页** | 必须先获取当前活跃子窗口 `ShellTabWindowClass` 的 HWND，再与 `IShellWindows` 逐项匹配，不能只比对顶层 `CabinetWClass` HWND |
-| 5 | **用 `explorer.exe` 进程名兜底导致桌面/任务栏疯狂空轮询** | 严格只监听窗口类名 `CabinetWClass`（及 `#32770` 文件对话框），绝不按 `explorer.exe` 泛匹配 |
+| 5 | **用 `explorer.exe` 进程名兜底导致桌面/任务栏疯狂空轮询** | 严格只监听窗口类名 `CabinetWClass`，绝不按 `explorer.exe` 泛匹配 |
 | 6 | **子线程调用 Shell COM 未初始化套间导致静默崩溃** | 所有 COM 调用必须在显式标记 `ApartmentState.STA` 的专用线程执行 |
 | 7 | **0.5 秒定时轮询空耗资源 + 路过目录刷屏** | 一律用 `SetWinEventHook` 事件驱动，叠加 `DwellTracker`（停留 >= 1.5s 才入库） |
 | 8 | **配置项“假功能”与 UI 刷新粗暴重置状态** | 配置里不写未实现的参数；数据变更后平滑插值更新节点，绝不瞬间清空重置滚轮位置与展开态 |
 | 9 | **无单实例锁 + 路径混乱** | 启动即申请命名 `Mutex`（仅持有锁时 `ReleaseMutex`）；绿色便携模式统一将 `pathpilot.db` / `settings.json` / `crash.log` 存放在 `<exe目录>\data\`，仅只读目录时安全回退 `%LOCALAPPDATA%\PathPilot\` |
-| 10 | **全屏游戏/视频时置顶层干扰** | 检测到全屏独占/全屏应用时自动静默降帧并禁用边缘触发 |
+| 10 | **全屏游戏/视频时置顶层干扰** | （当前已按需求搁置；后续按需再通过 `SHQueryUserNotificationState` 接入） |
 | 11 | **后台清理死路径误用前缀删，连带抹除收藏子目录** | 后台存在性巡检仅对非收藏死路径执行精确 ID 软删（`SoftDeleteByIds`）；单终点 `Delete` 必须走 `SoftDeleteExact`，仅聚合根/支脉段走前缀级联软删 |
 | 12 | **`WS_EX_NOACTIVATE` 窗口在 `WH_KEYBOARD_LL` 调 `GetKeyState` 拿过期按键态** | 低级键盘钩子内必须用 `GetAsyncKeyState` 读取实时物理修饰键，并用 `wFlags = 4` 调 `ToUnicode`；光波展开态按 `Delete` 必须始终拦截不漏穿到底层资源管理器/IDE |
 | 13 | **拖放文件落点与预览提示不一致、空白处松手乱兜底、拖回原目录误改名 `(1)`** | `HandleFileDrop` 严格遵循所见即所得（悬停支脉/面包屑取该段，悬停主节点取 `RootPath`，空白区返回 `null` 取消）；`FileArchiveService` 在 Move 模式下先判父目录一致则原地跳过，再避让文件/目录同名碰撞 |
@@ -48,8 +48,9 @@
 | 15 | **UNC 路径切分丢失前导 `\\` 变僵尸节点** | `PathRecord.SplitSegments` 对 UNC 路径在 `parts[0]` 保留前导 `\\`（如 `\\nas`），`Normalize`/`CleanDisplay` 折叠内部多余反斜杠并保留盘符根尾斜杠 |
 | 16 | **默认 `MaxDepth = 12` 误拦截 14 级深层 Java/C# 项目目录** | `PathFilter.MaxDepth` 放宽至 `24`，防止深层合法项目路径被静默丢弃 |
 | 17 | **`wt.exe` 命令行 `;` 分隔符导致含分号目录打不开或命令注入** | 传给 `wt.exe -d` 的路径必须将 `;` 转义为 `\;` |
-| 18 | **休眠态 48px↔720px 缩扩非原子导致闪跳或与滚动条抖动** | 使用 Win32 `SetWindowPos` 单次原子变更坐标与尺寸；严格对齐安全唤醒带（避开滚动条拖动与 86px 顶部关闭区），且拆分 `NeedsFullCanvas` 与 `HasActiveAnimation` 避免切深浅色无故膨大窗口 |
-| 19 | **双轨自启切换/卸载忽略 UAC 取消导致双自启或误删数据** | 任务计划与 `HKCU\Run` 切换必须检查删除结果后再写入；UI 线程绝不同步调 `schtasks.exe`；`uninstall.bat` 必须无 BOM UTF-8 且检查 `%ERRORLEVEL%` |
+| 18 | **WPF 默认 D3D9 硬件加速白吃 140MB+ 显存/内存，且运行期 `48px↔720px` 缩放会引起屏幕中央闪帧与位图重建卡顿** | 启动静态构造期锁定 `RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly`（将 Private 内存从 258 MB 直降至 ~58 MB）；窗口保持固定尺寸不反复缩放，展开稳帧 ~60fps、休眠 ~24fps |
+| 19 | **双轨自启切换/卸载忽略 UAC 取消、`.bat` 卸载黑框闪退、自删目录误伤用户文件** | 任务计划与 `HKCU\Run` 切换必须检查删除结果后再写入；UI 线程绝不同步调 `schtasks.exe`；使用原生零黑框 `Uninstall.exe` + `UninstallWindow` 图形卸载，自删仅走已知文件白名单 + 非递归空目录 `rd` |
+| 20 | **居中绘制搜索文字拼接闪烁光标导致整行字左右跳动** | 固定居中绘制 `/{SearchQuery}` 本体，独立在文字右侧 3px 绘制 1.4px 竖线光标；图标采用零底框零渐变单色线条，按 `SystemUsesLightTheme` 自动切换深墨/月白 |
 
 ---
 
