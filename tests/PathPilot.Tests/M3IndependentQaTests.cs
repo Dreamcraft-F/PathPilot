@@ -551,14 +551,15 @@ public sealed class M3IndependentQaTests : IDisposable
     }
 
     [Fact]
-    public void WaveCommandParser_SupportsClearAndCleanBuiltInActions()
+    public void WaveCommandParser_SupportsClearBuiltInActionWithFullListPreview()
     {
-        Assert.Equal(WaveBuiltInAction.ClearHistory, WaveCommandParser.Parse("clear").BuiltInAction);
+        var clear = WaveCommandParser.Parse("clear");
+        Assert.Equal(WaveBuiltInAction.ClearHistory, clear.BuiltInAction);
+        Assert.Equal(string.Empty, clear.FilterQuery); // 保持全列表展示以便预览所有非收藏高亮项
+
         Assert.Equal(WaveBuiltInAction.ClearHistory, WaveCommandParser.Parse(">clear").BuiltInAction);
         Assert.Equal(WaveBuiltInAction.ClearHistory, WaveCommandParser.Parse("cls").BuiltInAction);
-        Assert.Equal(WaveBuiltInAction.PruneMissing, WaveCommandParser.Parse("clean").BuiltInAction);
-        Assert.Equal(WaveBuiltInAction.PruneMissing, WaveCommandParser.Parse("prune").BuiltInAction);
-        Assert.Equal(WaveBuiltInAction.PruneMissing, WaveCommandParser.Parse(">clean").BuiltInAction);
+        Assert.Equal(WaveBuiltInAction.None, WaveCommandParser.Parse("clean").BuiltInAction);
         Assert.Equal(WaveBuiltInAction.None, WaveCommandParser.Parse("clearwater").BuiltInAction);
     }
 

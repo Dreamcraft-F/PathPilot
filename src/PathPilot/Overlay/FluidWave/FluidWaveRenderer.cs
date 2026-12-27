@@ -136,6 +136,10 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     public bool IsHoveringMissingNode =>
         _activeKey != null && _nodes.Any(n => n.Key == _activeKey && n.IsMissing);
     public bool IsSelectAllActive { get; private set; }
+    public bool IsClearPreviewActive =>
+        IsSelectAllActive ||
+        (!string.IsNullOrEmpty(SearchQuery) &&
+         WaveCommandParser.Parse(SearchQuery).BuiltInAction == WaveBuiltInAction.ClearHistory);
     public bool NeedsFullCanvas =>
         _ripples.Count > 0 ||
         _whisperAlpha > 0.01f ||
@@ -1137,7 +1141,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                 _ => vis.X
             };
             var dotBaseY = Dock == DockEdge.Bottom ? vis.Y + 18f : vis.Y;
-            var isSelectedForClear = IsSelectAllActive && !entry.Node.IsFavorite;
+            var isSelectedForClear = IsClearPreviewActive && !entry.Node.IsFavorite;
             var selectPulse = isSelectedForClear ? (0.68f + 0.32f * MathF.Sin(_time * 4.8f)) : 1f;
             var selectTint = _darkFactor > 0.5f ? new SKColor(244, 134, 112) : new SKColor(198, 72, 54);
 
@@ -1710,7 +1714,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
     private void DrawFloatingSearch(SKCanvas canvas, WavePalette pal, float exp, float width, float height)
     {
-        var blink = ((int)(_time * 2.4f) % 2 == 0) ? "▏" : string.Empty;
+        var showCaret = ((int)(_time * 2.2f) % 2 == 0);
         var a = Math.Min(1f, exp);
         var x = Dock switch
         {
@@ -1720,15 +1724,26 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         };
         var y = Dock == DockEdge.Bottom ? height - 132f : 36f;
 
-        DrawTextAligned(canvas, $"/{SearchQuery}{blink}", x, y, _fontSearch, WithAlphaFactor(pal.Accent, a), SKTextAlign.Center);
+        // 固定居中绘制文字本体（绝不把闪烁光标拼进居中字符串里，彻底消除文字随光标左右跳动！）
+        var text = $"/{SearchQuery}";
+        var textW = MeasureText(_fontSearch, text);
+        var accentCol = WithAlphaFactor(pal.Accent, a);
+        DrawTextAligned(canvas, text, x, y, _fontSearch, accentCol, SKTextAlign.Center);
+
+        if (showCaret)
+        {
+            var caretX = x + textW * 0.5f + 3f;
+            _reuseStrokePaint.Shader = null;
+            _reuseStrokePaint.Color = accentCol;
+            _reuseStrokePaint.StrokeWidth = 1.4f;
+            canvas.DrawLine(caretX, y - 8f, caretX, y + 6.5f, _reuseStrokePaint);
+        }
 
         var parsed = WaveCommandParser.Parse(SearchQuery);
-        if (parsed.BuiltInAction != WaveBuiltInAction.None)
+        if (parsed.BuiltInAction == WaveBuiltInAction.ClearHistory)
         {
-            var hint = parsed.BuiltInAction == WaveBuiltInAction.ClearHistory
-                ? "Enter 清空非收藏历史（保留 ★ 收藏）"
-                : "Enter 立即清理已不存在的失效路径";
-            DrawTextAligned(canvas, hint, x, y + 20f, _fontCrumb, WithAlphaFactor(pal.Favorite, a * 0.95f), SKTextAlign.Center);
+            var tint = _darkFactor > 0.5f ? new SKColor(244, 134, 112) : new SKColor(198, 72, 54);
+            DrawTextAligned(canvas, "Enter 清空高亮的非收藏历史（保留 ★ 收藏）", x, y + 20f, _fontCrumb, WithAlphaFactor(tint, a * 0.95f), SKTextAlign.Center);
         }
         else if (parsed.ShellCommand != null)
         {

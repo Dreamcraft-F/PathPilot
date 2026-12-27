@@ -126,7 +126,6 @@ PathPilot v2.0 绿色便携版 · 使用说明
    - 复制路径：鼠标中键点击，或在光波展开悬停时按 Ctrl + C
    - 删除单条/分组：光波内悬停在节点或支脉段上按 Delete（上游面包屑受保护防误删）
    - 清空非收藏历史：光波内按 Ctrl + A 选中全部非收藏项，再按 Delete 清空（Esc 取消）；或直接盲打 clear + Enter
-   - 清理失效路径：后台自动静默清理，也可盲打 clean + Enter 立即巡检
    - 盲打搜索：展开光波后直接打英文或中文拼音（如 sjms、notes sjms、docs/design）
    - 终端直达：悬停目录直接输入 wt / pwsh / powershell / cmd + Enter；
                末尾加 ! 或空格 admin 即管理员权限（如 pwsh!、cmd!）；

@@ -354,10 +354,6 @@ public partial class App : System.Windows.Application
         {
             ClearNonFavoriteHistory();
         }
-        else if (action == WaveBuiltInAction.PruneMissing)
-        {
-            PruneMissingPaths();
-        }
     }
 
     private void OnPathCopyRequested(string path)

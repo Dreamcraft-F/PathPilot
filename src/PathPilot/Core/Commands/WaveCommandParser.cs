@@ -11,8 +11,7 @@ public enum WaveShellKind
 public enum WaveBuiltInAction
 {
     None,
-    ClearHistory,
-    PruneMissing
+    ClearHistory
 }
 
 public sealed record WaveShellCommand(
@@ -30,8 +29,7 @@ public sealed record WaveCommandParseResult(
 /// 光波内键盘指令解析器：
 /// - 终端启动：悬停目录直输 wt / pwsh / ps / powershell / cmd（加 ! 或空格 admin 即管理员），
 ///   或搜索组合 `sjms >pwsh!`、`pathpilot >cmd admin`；
-/// - 历史清理：输入 `clear` / `>clear` 一键清空非收藏历史（保留 ★ 收藏）；
-///   输入 `clean` / `prune` / `>clean` 立即触发失效路径全量巡检。
+/// - 历史清理：输入 `clear` / `>clear` 保持全列表展示并高亮全部非收藏项（与 Ctrl+A 视觉一致），按 Enter 清空非收藏历史（保留 ★ 收藏）。
 /// </summary>
 public static class WaveCommandParser
 {
@@ -44,7 +42,7 @@ public static class WaveCommandParser
 
         var trimmed = rawInput.Trim();
 
-        // 1. 显式命令分隔符 `>`（如 `>pwsh!`、`sjms >cmd admin`、`>clear`、`>clean`）
+        // 1. 显式命令分隔符 `>`（如 `>pwsh!`、`sjms >cmd admin`、`>clear`）
         var gtIdx = trimmed.IndexOf('>');
         if (gtIdx >= 0)
         {
@@ -68,11 +66,11 @@ public static class WaveCommandParser
                 BuiltInAction: WaveBuiltInAction.None);
         }
 
-        // 2. 内置光波清理指令（clear / clean / prune）：保留 FilterQuery 以防真有同名文件夹可供鼠标点击
+        // 2. 内置光波清空指令（clear / cls）：FilterQuery 置空以完整展示当前全部节点，并同步点亮非收藏待清空预览态
         var directBuiltIn = TryParseBuiltInAction(trimmed);
         if (directBuiltIn != WaveBuiltInAction.None)
         {
-            return new WaveCommandParseResult(trimmed, null, false, directBuiltIn);
+            return new WaveCommandParseResult(string.Empty, null, false, directBuiltIn);
         }
 
         // 3. 悬停直输终端模式（如 `pwsh`、`cmd!`、`powershell admin`、`wt!`）
@@ -95,7 +93,6 @@ public static class WaveCommandParser
         return spec.Trim().ToLowerInvariant() switch
         {
             "clear" or "cls" => WaveBuiltInAction.ClearHistory,
-            "clean" or "prune" => WaveBuiltInAction.PruneMissing,
             _ => WaveBuiltInAction.None
         };
     }
