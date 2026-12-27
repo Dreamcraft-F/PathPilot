@@ -183,7 +183,7 @@ internal static class NativeMethods
     }
 
     /// <summary>
-    /// 检测 Windows 11 系统是否处于暗色模式（AppsUseLightTheme == 0）。
+    /// 检测 Windows 11 系统应用是否处于暗色模式（AppsUseLightTheme == 0）。
     /// </summary>
     public static bool IsWindowsDarkMode()
     {
@@ -195,10 +195,24 @@ internal static class NativeMethods
                 return val == 0;
             }
         }
-        catch
-        {
-            // ignore
-        }
+        catch { }
         return true;
+    }
+
+    /// <summary>
+    /// 检测 Windows 11 任务栏与托盘区域是否处于暗色模式（SystemUsesLightTheme == 0），用于自动切换托盘墨黑/月白图标。
+    /// </summary>
+    public static bool IsWindowsTaskbarDarkMode()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            if (key?.GetValue("SystemUsesLightTheme") is int val)
+            {
+                return val == 0;
+            }
+        }
+        catch { }
+        return IsWindowsDarkMode();
     }
 }

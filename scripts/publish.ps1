@@ -67,36 +67,6 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish Uninstall.exe 失败（退出码 $LASTEXITCODE）"
 }
 
-# 生成面向用户的极简使用说明
-$guideTxt = @'
-PathPilot v2.0 绿色便携版 · 使用说明
-====================================
-
-1. 安装与运行
-   - 请将整个 PathPilot 文件夹解压到任意固定目录（如 D:\Tools\PathPilot\），切勿直接在压缩包预览内双击运行。
-   - 双击 PathPilot.exe 启动，屏幕右侧边缘即出现呼吸光波；点击系统托盘图标可切换停靠边缘、拖放默认与「开机自动启动」。
-   - 所有历史记录与偏好设置保存在同级 data\ 目录中，不污染系统盘 AppData。
-
-2. 常用交互手势（零焦点抢占）
-   - 唤醒光波：鼠标轻触屏幕停靠边缘，或拖拽文件靠近屏幕边缘
-   - 打开目录：左键点击任意主节点 / 左侧支脉某段 / 上方面包屑某段
-   - 收藏/取消：右键点击主节点
-   - 复制路径：鼠标中键点击，或在光波展开悬停时按 Ctrl + C
-   - 删除单条/分组：光波内悬停在节点或支脉段上按 Delete（上游面包屑受保护防误删）
-   - 清空非收藏历史：光波内按 Ctrl + A 选中全部非收藏项，再按 Delete 清空（Esc 取消）；或直接盲打 clear + Enter
-   - 盲打搜索：展开光波后直接打英文或中文拼音（如 sjms、notes sjms、docs/design）
-   - 终端直达：悬停目录直接输入 wt / pwsh / powershell / cmd + Enter；
-               末尾加 ! 或空格 admin 即管理员权限（如 pwsh!、cmd!）；
-               支持搜索组合如 sjms >pwsh!
-   - 拖放归档：拖文件到光波边缘松手即移动/复制（按住 Ctrl 复制，Shift 移动）
-
-3. 升级与零残留卸载
-   - 保留数据升级：将新版程序文件覆盖进本目录，保留 data\ 即可。
-   - 图形化一键卸载：双击同级 Uninstall.exe（无黑框，现代界面），可勾选是否一并删除 data\ 及程序文件。
-'@
-$guideTxtCrlf = ($guideTxt -replace "`r?`n", "`r`n")
-[System.IO.File]::WriteAllText((Join-Path $outDir "使用说明.txt"), $guideTxtCrlf, [System.Text.UTF8Encoding]::new($false))
-
 # 自动打包标准分发 ZIP（严格排除开发期可能残留的 data\ 目录，包含顶层 PathPilot\ 文件夹）
 $distRoot = Join-Path $repoRoot "dist"
 $zipName  = if ($SelfContained) { "PathPilot-v2.0.0-win-x64-standalone.zip" } else { "PathPilot-v2.0.0-win-x64.zip" }

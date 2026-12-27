@@ -19,7 +19,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Assets\app.ico" LogicalName="PathPilot.Assets.app.ico" />
+    <EmbeddedResource Include="Assets\tray_light.ico" LogicalName="PathPilot.Assets.tray_light.ico" />
+    <EmbeddedResource Include="Assets\tray_dark.ico" LogicalName="PathPilot.Assets.tray_dark.ico" />
   </ItemGroup>
 
   <ItemGroup>

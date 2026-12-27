@@ -179,6 +179,7 @@ public partial class App : System.Windows.Application
         _keyboardHook.Start();
 
         SetupTrayIcon();
+        SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
 
         _overlayWindow.Show();
         _explorerMonitor.Start();
@@ -597,11 +598,26 @@ public partial class App : System.Windows.Application
         catch { }
     }
 
+    private void OnSystemPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category != UserPreferenceCategory.General || _trayIcon == null) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_trayIcon == null) return;
+            var oldIcon = _trayIcon.Icon;
+            _trayIcon.Icon = CreateMinimalWaveIcon();
+            oldIcon?.Dispose();
+        });
+    }
+
     private static Icon CreateMinimalWaveIcon()
     {
         try
         {
-            using var stream = typeof(App).Assembly.GetManifestResourceStream("PathPilot.Assets.app.ico");
+            var resName = NativeMethods.IsWindowsTaskbarDarkMode()
+                ? "PathPilot.Assets.tray_dark.ico"
+                : "PathPilot.Assets.tray_light.ico";
+            using var stream = typeof(App).Assembly.GetManifestResourceStream(resName);
             if (stream != null)
             {
                 return new Icon(stream, new System.Drawing.Size(32, 32));
@@ -629,6 +645,7 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
         _existenceTimer?.Stop();
         _explorerMonitor?.Dispose();
         _dwellTracker?.Dispose();
