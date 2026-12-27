@@ -51,7 +51,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish 失败（退出码 $LASTEXITCODE）"
 }
 
-# 生成同目录一键卸载清理脚本（清注册表/极速自启任务，可选保留或清除 data 目录）
+# 生成同目录一键卸载清理脚本（严格 CRLF 换行 + start /wait 等待 GUI 退出码 + 无括号 goto 防 cmd 语法坑）
 $uninstallBat = @'
 @echo off
 chcp 65001 >nul
@@ -63,38 +63,51 @@ echo [1] 仅移除开机自启项并退出程序（保留同级 data 目录）
 echo [2] 彻底清理：移除开机自启项 + 删除同级 data 目录并退出
 echo [0] 取消
 echo.
-set /p choice=请选择 (1/2/0): 
-if "%choice%"=="1" (
-    "%~dp0PathPilot.exe" --uninstall
-    if errorlevel 1 (
-        echo.
-        echo 清理未完成（可能取消了 UAC 授权，极速自启任务尚未移除）。
-        pause
-        exit /b 1
-    )
-    echo.
-    echo 已清除自启项并退出程序，data 目录已保留。直接删除本文件夹即可完成卸载。
-    pause
-    exit /b 0
-)
-if "%choice%"=="2" (
-    "%~dp0PathPilot.exe" --uninstall-all
-    if errorlevel 1 (
-        echo.
-        echo 清理未完成（可能取消了 UAC 授权，已保护 data 目录不被误删）。
-        pause
-        exit /b 1
-    )
-    echo.
-    echo 已彻底清除自启项与 data 数据目录。直接删除本文件夹即可实现零残留卸载。
-    pause
-    exit /b 0
-)
+set "choice="
+set /p "choice=请选择 (1/2/0): "
+if "%choice%"=="1" goto DO_UNINSTALL
+if "%choice%"=="2" goto DO_UNINSTALL_ALL
+echo.
 echo 已取消。
 pause
+exit /b 0
+
+:DO_UNINSTALL
+echo.
+echo 正在退出 PathPilot 并清理开机自启项...
+start "" /wait "%~dp0PathPilot.exe" --uninstall
+if errorlevel 1 goto UNINSTALL_FAIL
+echo.
+echo 已清除自启项并退出程序，data 目录已保留。直接删除本文件夹即可完成卸载。
+pause
+exit /b 0
+
+:DO_UNINSTALL_ALL
+echo.
+echo 正在退出 PathPilot 并彻底清理自启项与 data 数据目录...
+start "" /wait "%~dp0PathPilot.exe" --uninstall-all
+if errorlevel 1 goto UNINSTALL_ALL_FAIL
+echo.
+echo 已彻底清除自启项与 data 数据目录。直接删除本文件夹即可实现零残留卸载。
+pause
+exit /b 0
+
+:UNINSTALL_FAIL
+echo.
+echo 清理未完成（可能取消了 UAC 授权，极速自启任务尚未移除）。
+pause
+exit /b 1
+
+:UNINSTALL_ALL_FAIL
+echo.
+echo 清理未完成（可能取消了 UAC 授权，已保护 data 目录不被误删）。
+pause
+exit /b 1
 '@
 
-[System.IO.File]::WriteAllText((Join-Path $outDir "uninstall.bat"), $uninstallBat, [System.Text.UTF8Encoding]::new($false))
+# Windows cmd.exe 在 chcp 65001 下要求批处理文件必须为 CRLF (\r\n) 换行，否则会算错偏移闪退！
+$uninstallBatCrlf = ($uninstallBat -replace "`r?`n", "`r`n")
+[System.IO.File]::WriteAllText((Join-Path $outDir "uninstall.bat"), $uninstallBatCrlf, [System.Text.UTF8Encoding]::new($false))
 
 # 生成面向用户的极简使用说明
 $guideTxt = @'
@@ -103,7 +116,7 @@ PathPilot v2.0 绿色便携版 · 使用说明
 
 1. 安装与运行
    - 请将整个 PathPilot 文件夹解压到任意固定目录（如 D:\Tools\PathPilot\），切勿直接在压缩包预览内双击运行。
-   - 双击 PathPilot.exe 启动，屏幕右侧边缘即出现呼吸光波；右键系统托盘图标可勾选「开机自动启动」。
+   - 双击 PathPilot.exe 启动，屏幕右侧边缘即出现呼吸光波；点击系统托盘图标可切换停靠边缘、拖放默认与「开机自动启动」。
    - 所有历史记录与偏好设置保存在同级 data\ 目录中，不污染系统盘 AppData。
 
 2. 常用交互手势（零焦点抢占）
@@ -111,7 +124,9 @@ PathPilot v2.0 绿色便携版 · 使用说明
    - 打开目录：左键点击任意主节点 / 左侧支脉某段 / 上方面包屑某段
    - 收藏/取消：右键点击主节点
    - 复制路径：鼠标中键点击，或在光波展开悬停时按 Ctrl + C
-   - 移除记录：光波内悬停在节点或支脉段上按 Delete（上游面包屑受保护防误删）
+   - 删除单条/分组：光波内悬停在节点或支脉段上按 Delete（上游面包屑受保护防误删）
+   - 清空非收藏历史：光波内按 Ctrl + A 选中全部非收藏项，再按 Delete 清空（Esc 取消）；或直接盲打 clear + Enter
+   - 清理失效路径：后台自动静默清理，也可盲打 clean + Enter 立即巡检
    - 盲打搜索：展开光波后直接打英文或中文拼音（如 sjms、notes sjms、docs/design）
    - 终端直达：悬停目录直接输入 wt / pwsh / powershell / cmd + Enter；
                末尾加 ! 或空格 admin 即管理员权限（如 pwsh!、cmd!）；
@@ -120,10 +135,10 @@ PathPilot v2.0 绿色便携版 · 使用说明
 
 3. 升级与彻底卸载
    - 保留数据升级：将新版 PathPilot.exe 与 dll 覆盖进本目录，保留 data\ 即可。
-   - 零残留卸载：双击同级 uninstall.bat（或在托盘「历史与数据管理」中选择卸载清理），
-     清除自启项与 data\ 后直接删除整个文件夹即可。
+   - 零残留卸载：双击同级 uninstall.bat 清除自启项与 data\，然后直接删除整个文件夹即可。
 '@
-[System.IO.File]::WriteAllText((Join-Path $outDir "使用说明.txt"), $guideTxt, [System.Text.UTF8Encoding]::new($false))
+$guideTxtCrlf = ($guideTxt -replace "`r?`n", "`r`n")
+[System.IO.File]::WriteAllText((Join-Path $outDir "使用说明.txt"), $guideTxtCrlf, [System.Text.UTF8Encoding]::new($false))
 
 # 自动打包标准分发 ZIP（严格排除开发期可能残留的 data\ 目录，包含顶层 PathPilot\ 文件夹）
 $distRoot = Join-Path $repoRoot "dist"

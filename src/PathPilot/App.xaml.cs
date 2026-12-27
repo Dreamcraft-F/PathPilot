@@ -50,6 +50,7 @@ public partial class App : System.Windows.Application
 
     private FluidWaveRenderer? _renderer;
     private OverlayWindow? _overlayWindow;
+    private TrayMenuWindow? _trayMenu;
     private KeyboardFilterHook? _keyboardHook;
     private WinForms.NotifyIcon? _trayIcon;
 
@@ -113,28 +114,26 @@ public partial class App : System.Windows.Application
         _dwellTracker.PathConfirmed += OnDwellPathConfirmed;
         _dwellTracker.DwellFlushed += OnDwellFlushed;
 
-        _explorerMonitor = new ExplorerMonitor(_shellInterop, Dispatcher)
-        {
-            IsPaused = _settings.PrivacyMode
-        };
+        _explorerMonitor = new ExplorerMonitor(_shellInterop, Dispatcher);
         _explorerMonitor.ExplorerLocationChanged += OnExplorerLocationChanged;
 
-        // 3. 初始化活体光波渲染器与透明穿透窗口
+        // 3. 初始化活体光波渲染器（锁定最优雅的 7 段实时背景折射渐变 + 并流光丝，零冗余配置负担）
         _renderer = new FluidWaveRenderer
         {
             Dock = _settings.Dock,
-            IsDarkTheme = ResolveInitialDarkTheme(_settings.Theme),
-            Palette = _settings.Palette,
-            BranchStyle = _settings.BranchStyle
+            IsDarkTheme = NativeMethods.IsWindowsDarkMode(),
+            Palette = WavePaletteKind.MoonSilver,
+            BranchStyle = BranchStyleKind.SilkFilament
         };
 
         _overlayWindow = new OverlayWindow(_renderer)
         {
-            AutoAdaptiveTheme = _settings.Theme == ThemePreference.AutoAdaptive,
+            AutoAdaptiveTheme = true,
             DefaultDropAction = _settings.FileDropAction
         };
         _overlayWindow.PathJumpRequested += OnPathJumpRequested;
         _overlayWindow.ShellCommandRequested += OnShellCommandRequested;
+        _overlayWindow.BuiltInActionRequested += OnBuiltInActionRequested;
         _overlayWindow.FavoriteToggleRequested += OnFavoriteToggleRequested;
         _overlayWindow.PathCopyRequested += OnPathCopyRequested;
         _overlayWindow.PathDeleteRequested += OnPathDeleteRequested;
@@ -154,21 +153,22 @@ public partial class App : System.Windows.Application
         _existenceTimer.Tick += (_, _) => TriggerBackgroundExistenceSync(force: true);
         _existenceTimer.Start();
 
-        // 5. 启动无焦点光波键盘钩子（盲打英文/拼音 + Ctrl+C 复制 + Delete 精准删除）
+        // 5. 启动无焦点光波键盘钩子（盲打英文/拼音/终端指令 + Ctrl+A全选 + Ctrl+C复制 + Delete精准删除）
         _keyboardHook = new KeyboardFilterHook(
             shouldIntercept: () => _renderer.IsExpanded && _renderer.IsCursorInWaveArea,
             hasActionTarget: () => _renderer.WantsPointerCursor,
+            isSelectAllActive: () => _renderer.IsSelectAllActive,
             isSearchEmpty: () => string.IsNullOrEmpty(_renderer.SearchQuery),
             onChar: ch => _overlayWindow.DispatchSearchChar(ch),
             onBackspace: () => _overlayWindow.DispatchSearchBackspace(),
             onEnter: () => _overlayWindow.DispatchSearchConfirm(),
             onEscape: () => _overlayWindow.DispatchSearchClear(),
             onCopy: () => _overlayWindow.DispatchCopyHovered(),
+            onSelectAll: () => _overlayWindow.DispatchSelectAll(),
             onDelete: () => _overlayWindow.DispatchDeleteHovered());
         _keyboardHook.Start();
 
         SetupTrayIcon();
-        SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
 
         _overlayWindow.Show();
         _explorerMonitor.Start();
@@ -348,6 +348,18 @@ public partial class App : System.Windows.Application
         await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(result.Message));
     }
 
+    private void OnBuiltInActionRequested(WaveBuiltInAction action)
+    {
+        if (action == WaveBuiltInAction.ClearHistory)
+        {
+            ClearNonFavoriteHistory();
+        }
+        else if (action == WaveBuiltInAction.PruneMissing)
+        {
+            PruneMissingPaths();
+        }
+    }
+
     private void OnPathCopyRequested(string path)
     {
         try
@@ -417,93 +429,46 @@ public partial class App : System.Windows.Application
 
     private void SetupTrayIcon()
     {
+        _trayMenu = new TrayMenuWindow();
+        _trayMenu.DockSelected += SwitchDock;
+        _trayMenu.DropActionSelected += SwitchDropAction;
+        _trayMenu.AutostartToggled += ToggleAutostartSingle;
+        _trayMenu.ExitRequested += () => Shutdown();
+
         _trayIcon = new WinForms.NotifyIcon
         {
             Text = "PathPilot v2 · 活体光波",
-            Icon = CreateMinimalWaveIcon(_settings.PrivacyMode),
+            Icon = CreateMinimalWaveIcon(),
             Visible = true
         };
 
-        var menu = new WinForms.ContextMenuStrip();
-
-        var dockMenu = new WinForms.ToolStripMenuItem("停靠位置");
-        var dockRight = new WinForms.ToolStripMenuItem("屏幕右侧边缘", null, (_, _) => SwitchDock(DockEdge.Right));
-        var dockLeft = new WinForms.ToolStripMenuItem("屏幕左侧边缘（无滚动条）", null, (_, _) => SwitchDock(DockEdge.Left));
-        var dockBottom = new WinForms.ToolStripMenuItem("底部任务栏上沿", null, (_, _) => SwitchDock(DockEdge.Bottom));
-        dockMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { dockRight, dockLeft, dockBottom });
-
-        var themeMenu = new WinForms.ToolStripMenuItem("主题适配");
-        var themeAdaptive = new WinForms.ToolStripMenuItem("7段实时背景折射渐变（推荐）", null, (_, _) => SwitchTheme(ThemePreference.AutoAdaptive));
-        var themeAuto = new WinForms.ToolStripMenuItem("跟随 Windows 系统", null, (_, _) => SwitchTheme(ThemePreference.FollowSystem));
-        var themeDark = new WinForms.ToolStripMenuItem("静谧暗色", null, (_, _) => SwitchTheme(ThemePreference.Dark));
-        var themeLight = new WinForms.ToolStripMenuItem("温润浅色", null, (_, _) => SwitchTheme(ThemePreference.Light));
-        themeMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { themeAdaptive, themeAuto, themeDark, themeLight });
-
-        var paletteMenu = new WinForms.ToolStripMenuItem("固定主题配色");
-        var palSilver = new WinForms.ToolStripMenuItem("月白液银", null, (_, _) => SwitchPalette(WavePaletteKind.MoonSilver));
-        var palCyan = new WinForms.ToolStripMenuItem("青岚微光", null, (_, _) => SwitchPalette(WavePaletteKind.CyanMist));
-        var palSand = new WinForms.ToolStripMenuItem("暖砂纸墨", null, (_, _) => SwitchPalette(WavePaletteKind.WarmSand));
-        paletteMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { palSilver, palCyan, palSand });
-
-        var branchMenu = new WinForms.ToolStripMenuItem("支脉样式");
-        var brSilk = new WinForms.ToolStripMenuItem("并流光丝（推荐）", null, (_, _) => SwitchBranchStyle(BranchStyleKind.SilkFilament));
-        var brClean = new WinForms.ToolStripMenuItem("纯留白", null, (_, _) => SwitchBranchStyle(BranchStyleKind.MinimalClean));
-        branchMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { brSilk, brClean });
-
-        var dropMenu = new WinForms.ToolStripMenuItem("拖放文件默认动作（拖时按 Ctrl 复制 / Shift 移动）");
-        var dropMove = new WinForms.ToolStripMenuItem("移动文件（推荐）", null, (_, _) => SwitchDropAction(FileDropAction.Move));
-        var dropCopy = new WinForms.ToolStripMenuItem("复制文件", null, (_, _) => SwitchDropAction(FileDropAction.Copy));
-        dropMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { dropMove, dropCopy });
-
-        var privacyItem = new WinForms.ToolStripMenuItem("隐私模式（暂停无感记录）", null, (_, _) => TogglePrivacyMode());
-        var autostartItem = new WinForms.ToolStripMenuItem("开机自动启动", null, (_, _) => ToggleAutostartSingle());
-
-        var dataMenu = new WinForms.ToolStripMenuItem("历史与数据管理");
-        dataMenu.DropDownItems.Add("立即导入当前打开的文件夹", null, async (_, _) => await ImportOpenExplorerNowAsync());
-        dataMenu.DropDownItems.Add("打开便携数据目录 (data)", null, (_, _) => OpenPortableDataDirectory());
-        dataMenu.DropDownItems.Add("清理已不存在的失效路径", null, (_, _) => PruneMissingPaths());
-        dataMenu.DropDownItems.Add("清空非收藏历史记录", null, (_, _) => ClearNonFavoriteHistory());
-        dataMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
-        dataMenu.DropDownItems.Add("卸载准备：清除自启项并退出（保留 data）", null, (_, _) => RunInAppUninstall(deleteData: false));
-        dataMenu.DropDownItems.Add("彻底清理：清除自启项与 data 并退出", null, (_, _) => RunInAppUninstall(deleteData: true));
-
-        menu.Opening += (_, _) =>
+        // 左键或右键点击托盘图标均弹出极简现代 4 行悬浮卡片，彻底告别 Win98 ContextMenuStrip
+        _trayIcon.MouseUp += (_, e) =>
         {
-            if (_renderer == null) return;
-            dockRight.Checked = _settings.Dock == DockEdge.Right;
-            dockLeft.Checked = _settings.Dock == DockEdge.Left;
-            dockBottom.Checked = _settings.Dock == DockEdge.Bottom;
-            themeAdaptive.Checked = _settings.Theme == ThemePreference.AutoAdaptive;
-            themeAuto.Checked = _settings.Theme == ThemePreference.FollowSystem;
-            themeDark.Checked = _settings.Theme == ThemePreference.Dark;
-            themeLight.Checked = _settings.Theme == ThemePreference.Light;
-            palSilver.Checked = _settings.Palette == WavePaletteKind.MoonSilver;
-            palCyan.Checked = _settings.Palette == WavePaletteKind.CyanMist;
-            palSand.Checked = _settings.Palette == WavePaletteKind.WarmSand;
-            brSilk.Checked = _settings.BranchStyle == BranchStyleKind.SilkFilament;
-            brClean.Checked = _settings.BranchStyle == BranchStyleKind.MinimalClean;
-            dropMove.Checked = _settings.FileDropAction == FileDropAction.Move;
-            dropCopy.Checked = _settings.FileDropAction == FileDropAction.Copy;
-            privacyItem.Checked = _settings.PrivacyMode;
-
-            // 使用后台缓存的自启状态，绝不在 UI 线程 menu.Opening 中同步拉起 schtasks.exe 造成右键卡顿
-            autostartItem.Checked = _cachedAutostartStatus.IsEnabled;
-            _ = Task.Run(() => _cachedAutostartStatus = _startupManager.GetStatus());
+            if (e.Button is WinForms.MouseButtons.Left or WinForms.MouseButtons.Right)
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (_trayMenu == null) return;
+                    if (_trayMenu.IsVisible)
+                    {
+                        _trayMenu.Hide();
+                        return;
+                    }
+                    _trayMenu.ShowNearCursor(_settings.Dock, _settings.FileDropAction, _cachedAutostartStatus.IsEnabled);
+                    _ = Task.Run(() =>
+                    {
+                        var fresh = _startupManager.GetStatus();
+                        _cachedAutostartStatus = fresh;
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (_trayMenu?.IsVisible == true)
+                                _trayMenu.RefreshAutostartState(fresh.IsEnabled);
+                        });
+                    });
+                });
+            }
         };
-
-        menu.Items.Add(dockMenu);
-        menu.Items.Add(themeMenu);
-        menu.Items.Add(paletteMenu);
-        menu.Items.Add(branchMenu);
-        menu.Items.Add(dropMenu);
-        menu.Items.Add(new WinForms.ToolStripSeparator());
-        menu.Items.Add(autostartItem);
-        menu.Items.Add(privacyItem);
-        menu.Items.Add(dataMenu);
-        menu.Items.Add(new WinForms.ToolStripSeparator());
-        menu.Items.Add("退出 PathPilot", null, (_, _) => Shutdown());
-
-        _trayIcon.ContextMenuStrip = menu;
     }
 
     private void SwitchDock(DockEdge edge)
@@ -516,80 +481,12 @@ public partial class App : System.Windows.Application
         _renderer.TriggerRipple(0.5f, 1.0f);
     }
 
-    private void SwitchTheme(ThemePreference pref)
-    {
-        if (_renderer == null || _overlayWindow == null) return;
-        _settings.Theme = pref;
-        _settingsStore?.Save(_settings);
-        _overlayWindow.AutoAdaptiveTheme = pref == ThemePreference.AutoAdaptive;
-        if (pref != ThemePreference.AutoAdaptive)
-        {
-            _renderer.SetAdaptiveBackdrop(null, null, null);
-            _renderer.IsDarkTheme = ResolveInitialDarkTheme(pref);
-        }
-        _renderer.TriggerRipple(0.5f, 0.8f);
-    }
-
-    private void SwitchPalette(WavePaletteKind kind)
-    {
-        if (_renderer == null) return;
-        _settings.Palette = kind;
-        _settingsStore?.Save(_settings);
-        _renderer.Palette = kind;
-        _renderer.TriggerRipple(0.5f, 0.9f);
-    }
-
-    private void SwitchBranchStyle(BranchStyleKind style)
-    {
-        if (_renderer == null) return;
-        _settings.BranchStyle = style;
-        _settingsStore?.Save(_settings);
-        _renderer.BranchStyle = style;
-        _renderer.TriggerRipple(0.5f, 0.7f);
-    }
-
     private void SwitchDropAction(FileDropAction action)
     {
         _settings.FileDropAction = action;
         _settingsStore?.Save(_settings);
         if (_overlayWindow != null) _overlayWindow.DefaultDropAction = action;
-        _renderer?.ShowWhisper(action == FileDropAction.Move ? "默认拖放模式：移动文件" : "默认拖放模式：复制文件");
-    }
-
-    private void TogglePrivacyMode()
-    {
-        _settings.PrivacyMode = !_settings.PrivacyMode;
-        _settingsStore?.Save(_settings);
-        if (_explorerMonitor != null) _explorerMonitor.IsPaused = _settings.PrivacyMode;
-        if (_trayIcon != null)
-        {
-            var oldIcon = _trayIcon.Icon;
-            _trayIcon.Icon = CreateMinimalWaveIcon(_settings.PrivacyMode);
-            oldIcon?.Dispose();
-            _trayIcon.Text = _settings.PrivacyMode ? "PathPilot v2 · 隐私模式（已暂停记录）" : "PathPilot v2 · 活体光波";
-        }
-        _renderer?.ShowWhisper(_settings.PrivacyMode ? "隐私模式已开启（暂停记录）" : "隐私模式已关闭（恢复无感记录）");
-    }
-
-    private async Task ImportOpenExplorerNowAsync()
-    {
-        if (_shellInterop == null || _repository == null) return;
-        var openPaths = await _shellInterop.GetAllOpenExplorerPathsAsync();
-        var count = 0;
-        foreach (var p in openPaths)
-        {
-            if (!_pathFilter.ShouldExclude(p) && Directory.Exists(p))
-            {
-                _repository.UpsertVisit(p, initialDwellMs: 1500);
-                count++;
-            }
-        }
-        await Dispatcher.InvokeAsync(() =>
-        {
-            TriggerBackgroundExistenceSync(force: true);
-            _renderer?.TriggerRipple(0.4f, 1.3f);
-            _renderer?.ShowWhisper(count > 0 ? $"已导入 {count} 个已打开的文件夹" : "当前没有已打开的资源管理器窗口");
-        });
+        _renderer?.ShowWhisper(action == FileDropAction.Move ? "默认拖放：移动文件" : "默认拖放：复制文件");
     }
 
     private async void PruneMissingPaths()
@@ -607,7 +504,8 @@ public partial class App : System.Windows.Application
         var removed = _repository.ClearHistory(keepFavorites: true);
         _dwellTracker?.Reset();
         TriggerBackgroundExistenceSync(force: true);
-        _renderer?.ShowWhisper($"已清空 {removed} 条非收藏历史");
+        _renderer?.TriggerRipple(0.5f, 1.0f);
+        _renderer?.ShowWhisper(removed > 0 ? $"已清空 {removed} 条非收藏历史（收藏已保留）" : "当前没有可清空的非收藏历史");
     }
 
     private async void ToggleAutostartSingle()
@@ -632,54 +530,6 @@ public partial class App : System.Windows.Application
         var enableRes = await Task.Run(() => _startupManager.EnableFastOrFallback(exe));
         _cachedAutostartStatus = await Task.Run(() => _startupManager.GetStatus());
         await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(enableRes.Message));
-    }
-
-    private static void OpenPortableDataDirectory()
-    {
-        try
-        {
-            Directory.CreateDirectory(AppDataPaths.DataDirectory);
-            Process.Start(JumpRouter.BuildLaunchStartInfo(AppDataPaths.DataDirectory));
-        }
-        catch { }
-    }
-
-    private async void RunInAppUninstall(bool deleteData)
-    {
-        var res = await Task.Run(() => _startupManager.DisableAll(allowUacForTask: true));
-        _cachedAutostartStatus = await Task.Run(() => _startupManager.GetStatus());
-        if (!res.Succeeded)
-        {
-            await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(res.Message));
-            return;
-        }
-
-        _isUninstalling = true;
-        _existenceTimer?.Stop();
-        _explorerMonitor?.Dispose();
-        _explorerMonitor = null;
-        _dwellTracker?.Dispose();
-        _dwellTracker = null;
-        _keyboardHook?.Dispose();
-        _keyboardHook = null;
-
-        if (deleteData)
-        {
-            // 等待在途后台存在性巡检退出后再释放数据库并删除 data 目录，杜绝 SQLite 文件锁与 crash.log 复燃
-            await Task.Run(() =>
-            {
-                for (var i = 0; i < 30 && Volatile.Read(ref _existenceCheckRunning) == 1; i++)
-                {
-                    Thread.Sleep(50);
-                }
-            });
-
-            _repository?.Dispose();
-            _repository = null;
-            TryDeleteDirectorySafe(AppDataPaths.DataDirectory);
-        }
-
-        Shutdown();
     }
 
     private bool TryHandleCliUninstall(string[] args)
@@ -741,29 +591,14 @@ public partial class App : System.Windows.Application
         catch { }
     }
 
-    private static bool ResolveInitialDarkTheme(ThemePreference pref) => pref switch
-    {
-        ThemePreference.Dark => true,
-        ThemePreference.Light => false,
-        _ => NativeMethods.IsWindowsDarkMode()
-    };
-
-    private void OnSystemPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
-    {
-        if (_settings.Theme == ThemePreference.FollowSystem && _renderer != null)
-        {
-            _renderer.IsDarkTheme = NativeMethods.IsWindowsDarkMode();
-        }
-    }
-
-    private static Icon CreateMinimalWaveIcon(bool privacyMuted)
+    private static Icon CreateMinimalWaveIcon()
     {
         using var bmp = new Bitmap(32, 32);
         using var g = Graphics.FromImage(bmp);
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         g.Clear(Color.Transparent);
-        var c1 = privacyMuted ? Color.FromArgb(140, 148, 163, 184) : Color.FromArgb(238, 241, 245, 249);
-        var c2 = privacyMuted ? Color.FromArgb(80, 148, 163, 184) : Color.FromArgb(145, 186, 230, 253);
+        var c1 = Color.FromArgb(238, 241, 245, 249);
+        var c2 = Color.FromArgb(145, 186, 230, 253);
         using var pen = new Pen(c1, 2.4f);
         g.DrawBezier(pen, 3, 18, 10, 6, 22, 26, 29, 14);
         using var pen2 = new Pen(c2, 1.4f);
@@ -797,7 +632,6 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
         _existenceTimer?.Stop();
         _explorerMonitor?.Dispose();
         _dwellTracker?.Dispose();
@@ -810,6 +644,7 @@ public partial class App : System.Windows.Application
             icon?.Dispose();
             _trayIcon.Dispose();
         }
+        _trayMenu?.Close();
         _overlayWindow?.Close();
         _renderer?.Dispose();
         _shellInterop?.Dispose();

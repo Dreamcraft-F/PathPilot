@@ -14,12 +14,14 @@ public sealed class KeyboardFilterHook : IDisposable
 {
     private readonly Func<bool> _shouldIntercept;
     private readonly Func<bool> _hasActionTarget;
+    private readonly Func<bool> _isSelectAllActive;
     private readonly Func<bool> _isSearchEmpty;
     private readonly Action<char> _onChar;
     private readonly Action _onBackspace;
     private readonly Action _onEnter;
     private readonly Action _onEscape;
     private readonly Action _onCopy;
+    private readonly Action _onSelectAll;
     private readonly Action _onDelete;
 
     private readonly NativeMethods.LowLevelKeyboardProc _proc;
@@ -28,22 +30,26 @@ public sealed class KeyboardFilterHook : IDisposable
     public KeyboardFilterHook(
         Func<bool> shouldIntercept,
         Func<bool> hasActionTarget,
+        Func<bool> isSelectAllActive,
         Func<bool> isSearchEmpty,
         Action<char> onChar,
         Action onBackspace,
         Action onEnter,
         Action onEscape,
         Action onCopy,
+        Action onSelectAll,
         Action onDelete)
     {
         _shouldIntercept = shouldIntercept;
         _hasActionTarget = hasActionTarget;
+        _isSelectAllActive = isSelectAllActive;
         _isSearchEmpty = isSearchEmpty;
         _onChar = onChar;
         _onBackspace = onBackspace;
         _onEnter = onEnter;
         _onEscape = onEscape;
         _onCopy = onCopy;
+        _onSelectAll = onSelectAll;
         _onDelete = onDelete;
         _proc = HookCallback;
     }
@@ -75,6 +81,13 @@ public sealed class KeyboardFilterHook : IDisposable
             var info = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
             var vk = (int)info.vkCode;
 
+            // 光波内按 Ctrl+A：全选非收藏历史（进入两步清空确认态，再按 Delete 清空 / Esc 取消）
+            if (ctrl && !alt && !win && vk == NativeMethods.VK_A && _isSearchEmpty())
+            {
+                _onSelectAll();
+                return (IntPtr)1;
+            }
+
             // 光波内按 Ctrl+C：复制当前悬停路径（仅当存在悬停目标时拦截，否则放行给其他软件）
             if (ctrl && !alt && !win && vk == NativeMethods.VK_C && _hasActionTarget())
             {
@@ -100,10 +113,10 @@ public sealed class KeyboardFilterHook : IDisposable
                     return (IntPtr)1;
                 }
                 // 光波展开且光标在光波区内按 Delete：始终拦截绝不漏穿到底层资源管理器/IDE误删真实磁盘文件；
-                // 悬停有效目标（含搜索结果态）即执行精准删除
+                // 处于 Ctrl+A 全选态或悬停有效目标时执行删除
                 if (vk == NativeMethods.VK_DELETE)
                 {
-                    if (_hasActionTarget())
+                    if (_isSelectAllActive() || _hasActionTarget())
                     {
                         _onDelete();
                     }

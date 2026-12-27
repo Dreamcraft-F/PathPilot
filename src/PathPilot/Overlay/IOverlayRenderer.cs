@@ -4,7 +4,10 @@ using SkiaSharp;
 
 namespace PathPilot.Overlay;
 
-public sealed record WaveConfirmResult(string Path, WaveShellCommand? ShellCommand);
+public sealed record WaveConfirmResult(
+    string? Path,
+    WaveShellCommand? ShellCommand,
+    WaveBuiltInAction BuiltInAction = WaveBuiltInAction.None);
 
 public enum DockEdge
 {
@@ -46,6 +49,7 @@ public interface IOverlayRenderer : IDisposable
     bool IsCursorInWaveArea { get; }
     bool WantsPointerCursor { get; }
     bool IsHoveringMissingNode { get; }
+    bool IsSelectAllActive { get; }
     bool NeedsFullCanvas { get; }
     bool HasActiveAnimation { get; }
 
@@ -64,6 +68,8 @@ public interface IOverlayRenderer : IDisposable
     void AppendSearchChar(char ch);
     void BackspaceSearch();
     void ClearSearch();
+    void ToggleSelectAllForClear();
+    void CancelSelectAll();
     string? ConfirmSearchSelection();
     WaveConfirmResult? ConfirmSelectionWithCommand();
 

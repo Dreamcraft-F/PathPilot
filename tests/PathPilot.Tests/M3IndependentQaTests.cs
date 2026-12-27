@@ -549,4 +549,65 @@ public sealed class M3IndependentQaTests : IDisposable
         Assert.True(StartupManager.IsRunningFromTempDirectory(tempExe));
         Assert.False(StartupManager.IsRunningFromTempDirectory(@"D:\Tools\PathPilot\PathPilot.exe"));
     }
+
+    [Fact]
+    public void WaveCommandParser_SupportsClearAndCleanBuiltInActions()
+    {
+        Assert.Equal(WaveBuiltInAction.ClearHistory, WaveCommandParser.Parse("clear").BuiltInAction);
+        Assert.Equal(WaveBuiltInAction.ClearHistory, WaveCommandParser.Parse(">clear").BuiltInAction);
+        Assert.Equal(WaveBuiltInAction.ClearHistory, WaveCommandParser.Parse("cls").BuiltInAction);
+        Assert.Equal(WaveBuiltInAction.PruneMissing, WaveCommandParser.Parse("clean").BuiltInAction);
+        Assert.Equal(WaveBuiltInAction.PruneMissing, WaveCommandParser.Parse("prune").BuiltInAction);
+        Assert.Equal(WaveBuiltInAction.PruneMissing, WaveCommandParser.Parse(">clean").BuiltInAction);
+        Assert.Equal(WaveBuiltInAction.None, WaveCommandParser.Parse("clearwater").BuiltInAction);
+    }
+
+    [Fact]
+    public void FluidWaveRenderer_SelectAllForClear_TogglesAndCancelsCleanlyOnEscOrLeave()
+    {
+        using var renderer = new FluidWaveRenderer { Dock = DockEdge.Right, IsDarkTheme = true };
+        renderer.SetNodes(new[]
+        {
+            new WaveNode
+            {
+                Key = "fav1",
+                Label = "Pinned",
+                RootPath = @"D:\Pinned",
+                RootParts = new[] { "D:", "Pinned" },
+                IsFavorite = true,
+                TimeLabel = "刚刚",
+                Branches = new List<PathBranch>()
+            },
+            new WaveNode
+            {
+                Key = "norm1",
+                Label = "TempWork",
+                RootPath = @"D:\TempWork",
+                RootParts = new[] { "D:", "TempWork" },
+                IsFavorite = false,
+                TimeLabel = "刚刚",
+                Branches = new List<PathBranch>()
+            }
+        });
+
+        // 展开光波
+        renderer.UpdatePointer(718f, 450f, true, false, false);
+        for (var i = 0; i < 35; i++) renderer.Step(0.02f, 720f, 900f);
+        Assert.True(renderer.IsExpanded);
+
+        // Ctrl+A 选中非收藏历史
+        renderer.ToggleSelectAllForClear();
+        Assert.True(renderer.IsSelectAllActive);
+
+        // 渲染选中态不崩溃
+        using (var surf = SKSurface.Create(new SKImageInfo(720, 900)))
+        {
+            renderer.Render(surf.Canvas, 720f, 900f);
+        }
+
+        // 按 Esc 只取消全选态，不粗暴隐藏光波
+        renderer.ClearSearch();
+        Assert.False(renderer.IsSelectAllActive);
+        Assert.True(renderer.IsExpanded);
+    }
 }

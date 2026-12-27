@@ -135,12 +135,14 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     public bool WantsPointerCursor => _hoveredHit != null || _activeKey != null;
     public bool IsHoveringMissingNode =>
         _activeKey != null && _nodes.Any(n => n.Key == _activeKey && n.IsMissing);
+    public bool IsSelectAllActive { get; private set; }
     public bool NeedsFullCanvas =>
         _ripples.Count > 0 ||
         _whisperAlpha > 0.01f ||
         _edgeDwellSeconds > 0f ||
         _expandSpring.Val > 0.01f ||
         _expandSpring.Target > 0.01f ||
+        IsSelectAllActive ||
         !string.IsNullOrEmpty(SearchQuery);
     public bool HasActiveAnimation =>
         NeedsFullCanvas ||
@@ -247,6 +249,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     public void HandleWheel(int delta)
     {
         if (_expandSpring.Val < 0.2f || _nodes.Count <= VisibleSlots) return;
+        IsSelectAllActive = false;
         var step = delta < 0 ? 1f : -1f;
         var maxScroll = Math.Max(0, _nodes.Count - VisibleSlots);
         _scrollSpring.Target = Math.Clamp(_scrollSpring.Target + step, 0f, maxScroll);
@@ -373,6 +376,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
     public void AppendSearchChar(char ch)
     {
+        IsSelectAllActive = false;
         // 在开始盲打的第一字符瞬间锁存当前悬停目录（含主节点/支脉/面包屑），供直接输入 pwsh / cmd! 时精准落点
         if (string.IsNullOrEmpty(SearchQuery))
         {
@@ -392,12 +396,41 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
     public void ClearSearch()
     {
+        if (IsSelectAllActive)
+        {
+            IsSelectAllActive = false;
+            return;
+        }
         SearchQuery = string.Empty;
         _commandAnchorPath = null;
         _activeKey = null;
         _branchOpenAnim = 0f;
         _expandSpring.Target = 0f;
         _edgeDwellSeconds = 0f;
+    }
+
+    public void ToggleSelectAllForClear()
+    {
+        if (!IsExpanded || !string.IsNullOrEmpty(SearchQuery)) return;
+        var hasNonFavorite = _nodes.Any(n => !n.IsFavorite);
+        if (!hasNonFavorite)
+        {
+            IsSelectAllActive = false;
+            ShowWhisper("当前没有可清空的非收藏历史");
+            return;
+        }
+        IsSelectAllActive = !IsSelectAllActive;
+        if (IsSelectAllActive)
+        {
+            _activeKey = null;
+            _hoveredHit = null;
+            _branchOpenAnim = 0f;
+        }
+    }
+
+    public void CancelSelectAll()
+    {
+        IsSelectAllActive = false;
     }
 
     public string? ConfirmSearchSelection()
@@ -408,8 +441,16 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     public WaveConfirmResult? ConfirmSelectionWithCommand()
     {
         var parsed = WaveCommandParser.Parse(SearchQuery);
-        string? path = null;
 
+        // 内置光波清理指令（clear / clean / prune）
+        if (parsed.BuiltInAction != WaveBuiltInAction.None)
+        {
+            TriggerRipple(0.5f, 1.15f);
+            ClearInteractionAfterJump();
+            return new WaveConfirmResult(null, null, parsed.BuiltInAction);
+        }
+
+        string? path = null;
         if (parsed.ShellCommand != null && parsed.UseHoveredAnchor && !string.IsNullOrWhiteSpace(_commandAnchorPath))
         {
             path = _commandAnchorPath;
@@ -434,11 +475,12 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             ShowWhisper($"→ {path}");
         }
         ClearInteractionAfterJump();
-        return new WaveConfirmResult(path, parsed.ShellCommand);
+        return new WaveConfirmResult(path, parsed.ShellCommand, WaveBuiltInAction.None);
     }
 
     private void ClearInteractionAfterJump()
     {
+        IsSelectAllActive = false;
         SearchQuery = string.Empty;
         _commandAnchorPath = null;
         _activeKey = null;
@@ -574,6 +616,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         }
 
         if (!string.IsNullOrEmpty(SearchQuery) && exp > 0.1f) DrawFloatingSearch(canvas, pal, exp, width, height);
+        else if (IsSelectAllActive && exp > 0.1f) DrawSelectAllBanner(canvas, pal, exp, width, height);
         if (_whisperAlpha > 0.01f) DrawWhisper(canvas, pal, width, height);
     }
 
@@ -775,6 +818,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
         if (!shouldStayOpen)
         {
+            IsSelectAllActive = false;
             _activeKey = null;
             _branchOpenAnim = 0f;
         }
@@ -1093,8 +1137,13 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                 _ => vis.X
             };
             var dotBaseY = Dock == DockEdge.Bottom ? vis.Y + 18f : vis.Y;
+            var isSelectedForClear = IsSelectAllActive && !entry.Node.IsFavorite;
+            var selectPulse = isSelectedForClear ? (0.68f + 0.32f * MathF.Sin(_time * 4.8f)) : 1f;
+            var selectTint = _darkFactor > 0.5f ? new SKColor(244, 134, 112) : new SKColor(198, 72, 54);
+
             var dotCount = entry.Node.IsCluster ? Math.Min(3, entry.Node.Branches.Count) : 1;
-            var dotColor = WithAlphaFactor(entry.Node.IsFavorite ? pal.Favorite : pal.Accent, alpha);
+            var baseDotCol = isSelectedForClear ? selectTint : (entry.Node.IsFavorite ? pal.Favorite : pal.Accent);
+            var dotColor = WithAlphaFactor(baseDotCol, alpha * selectPulse);
 
             if (entry.Node.IsMissing)
             {
@@ -1118,8 +1167,9 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                 }
             }
 
-            var font = isActive ? _fontMainActive : _fontMainRegular;
-            var textColor = WithAlphaFactor(isActive ? pal.Accent : pal.Muted, alpha);
+            var font = (isActive || isSelectedForClear) ? _fontMainActive : _fontMainRegular;
+            var baseTextCol = isSelectedForClear ? selectTint : (isActive ? pal.Accent : pal.Muted);
+            var textColor = WithAlphaFactor(baseTextCol, alpha * selectPulse);
             var align = Dock switch
             {
                 DockEdge.Right => SKTextAlign.Right,
@@ -1673,7 +1723,14 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         DrawTextAligned(canvas, $"/{SearchQuery}{blink}", x, y, _fontSearch, WithAlphaFactor(pal.Accent, a), SKTextAlign.Center);
 
         var parsed = WaveCommandParser.Parse(SearchQuery);
-        if (parsed.ShellCommand != null)
+        if (parsed.BuiltInAction != WaveBuiltInAction.None)
+        {
+            var hint = parsed.BuiltInAction == WaveBuiltInAction.ClearHistory
+                ? "Enter 清空非收藏历史（保留 ★ 收藏）"
+                : "Enter 立即清理已不存在的失效路径";
+            DrawTextAligned(canvas, hint, x, y + 20f, _fontCrumb, WithAlphaFactor(pal.Favorite, a * 0.95f), SKTextAlign.Center);
+        }
+        else if (parsed.ShellCommand != null)
         {
             var target = parsed.UseHoveredAnchor && !string.IsNullOrWhiteSpace(_commandAnchorPath)
                 ? _commandAnchorPath
@@ -1687,6 +1744,20 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                 : $"Enter {adminText}启动 {parsed.ShellCommand.DisplayName} → {targetName}";
             DrawTextAligned(canvas, hint, x, y + 20f, _fontCrumb, WithAlphaFactor(pal.Favorite, a * 0.95f), SKTextAlign.Center);
         }
+    }
+
+    private void DrawSelectAllBanner(SKCanvas canvas, WavePalette pal, float exp, float width, float height)
+    {
+        var a = Math.Min(1f, exp);
+        var x = Dock switch
+        {
+            DockEdge.Right => width - 210f,
+            DockEdge.Left => 210f,
+            _ => width * 0.5f
+        };
+        var y = Dock == DockEdge.Bottom ? height - 132f : 36f;
+        var tint = _darkFactor > 0.5f ? new SKColor(244, 134, 112) : new SKColor(198, 72, 54);
+        DrawTextAligned(canvas, "已选中全部非收藏历史 · 按 Delete 清空 / Esc 取消", x, y, _fontCrumb, WithAlphaFactor(tint, a * 0.95f), SKTextAlign.Center);
     }
 
     private void DrawWhisper(SKCanvas canvas, WavePalette pal, float width, float height)

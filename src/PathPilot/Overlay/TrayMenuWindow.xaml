@@ -1,0 +1,89 @@
+<Window x:Class="PathPilot.Overlay.TrayMenuWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight"
+        FontFamily="Microsoft YaHei UI">
+    <Border x:Name="CardBorder"
+            Margin="12"
+            Width="252"
+            CornerRadius="12"
+            BorderThickness="1"
+            Padding="14,12">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="22" ShadowDepth="6" Opacity="0.28" Color="#000000" />
+        </Border.Effect>
+
+        <StackPanel>
+            <!-- Row 1: 停靠边缘 -->
+            <Grid Margin="0,2,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LblDock" Text="停靠边缘" FontSize="12.5" VerticalAlignment="Center" />
+                <Border x:Name="DockPillTrack" Grid.Column="1" HorizontalAlignment="Right" CornerRadius="7" Padding="2">
+                    <StackPanel Orientation="Horizontal">
+                        <Border x:Name="BtnDockLeft" CornerRadius="5" Padding="10,4" Cursor="Hand" MouseLeftButtonDown="OnDockLeftClick">
+                            <TextBlock x:Name="TxtDockLeft" Text="左" FontSize="12" />
+                        </Border>
+                        <Border x:Name="BtnDockRight" CornerRadius="5" Padding="10,4" Margin="2,0" Cursor="Hand" MouseLeftButtonDown="OnDockRightClick">
+                            <TextBlock x:Name="TxtDockRight" Text="右" FontSize="12" />
+                        </Border>
+                        <Border x:Name="BtnDockBottom" CornerRadius="5" Padding="10,4" Cursor="Hand" MouseLeftButtonDown="OnDockBottomClick">
+                            <TextBlock x:Name="TxtDockBottom" Text="底" FontSize="12" />
+                        </Border>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Row 2: 拖放默认 -->
+            <Grid Margin="0,0,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LblDrop" Text="拖放默认" FontSize="12.5" VerticalAlignment="Center" />
+                <Border x:Name="DropPillTrack" Grid.Column="1" HorizontalAlignment="Right" CornerRadius="7" Padding="2">
+                    <StackPanel Orientation="Horizontal">
+                        <Border x:Name="BtnDropMove" CornerRadius="5" Padding="11,4" Cursor="Hand" MouseLeftButtonDown="OnDropMoveClick">
+                            <TextBlock x:Name="TxtDropMove" Text="移动" FontSize="12" />
+                        </Border>
+                        <Border x:Name="BtnDropCopy" CornerRadius="5" Padding="11,4" Margin="2,0,0,0" Cursor="Hand" MouseLeftButtonDown="OnDropCopyClick">
+                            <TextBlock x:Name="TxtDropCopy" Text="复制" FontSize="12" />
+                        </Border>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Row 3: 开机自动启动 -->
+            <Grid Margin="0,0,0,10" Cursor="Hand" MouseLeftButtonDown="OnAutostartClick" Background="Transparent">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LblAutostart" Text="开机自动启动" FontSize="12.5" VerticalAlignment="Center" />
+                <Border x:Name="ToggleTrack" Grid.Column="1" Width="36" Height="20" CornerRadius="10" VerticalAlignment="Center">
+                    <Ellipse x:Name="ToggleThumb" Width="14" Height="14" HorizontalAlignment="Left" Margin="3,0,3,0" />
+                </Border>
+            </Grid>
+
+            <!-- Hairline Divider -->
+            <Rectangle x:Name="DividerLine" Height="1" Margin="0,2,0,8" />
+
+            <!-- Row 4: 退出 PathPilot -->
+            <Border x:Name="BtnExit" CornerRadius="7" Padding="8,6" Cursor="Hand"
+                    Background="Transparent"
+                    MouseEnter="OnExitMouseEnter"
+                    MouseLeave="OnExitMouseLeave"
+                    MouseLeftButtonDown="OnExitClick">
+                <TextBlock x:Name="TxtExit" Text="退出 PathPilot" FontSize="12.5" HorizontalAlignment="Center" />
+            </Border>
+        </StackPanel>
+    </Border>
+</Window>

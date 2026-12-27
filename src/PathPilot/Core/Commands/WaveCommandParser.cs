@@ -8,6 +8,13 @@ public enum WaveShellKind
     Cmd
 }
 
+public enum WaveBuiltInAction
+{
+    None,
+    ClearHistory,
+    PruneMissing
+}
+
 public sealed record WaveShellCommand(
     WaveShellKind Kind,
     bool RunAsAdmin,
@@ -16,12 +23,15 @@ public sealed record WaveShellCommand(
 public sealed record WaveCommandParseResult(
     string FilterQuery,
     WaveShellCommand? ShellCommand,
-    bool UseHoveredAnchor);
+    bool UseHoveredAnchor,
+    WaveBuiltInAction BuiltInAction = WaveBuiltInAction.None);
 
 /// <summary>
-/// 光波内键盘终端命令解析器（替代 Alt+左键）：
-/// - 悬停在任意目录时直接输入：wt / pwsh / ps / powershell / cmd（加 ! 或空格 admin/su 即管理员权限），按 Enter 直接在该目录拉起；
-/// - 也可显式用 `>` 分隔「搜索筛选 + 终端命令」，例如 `sjms >pwsh!`、`pathpilot >cmd admin`、`>wt`。
+/// 光波内键盘指令解析器：
+/// - 终端启动：悬停目录直输 wt / pwsh / ps / powershell / cmd（加 ! 或空格 admin 即管理员），
+///   或搜索组合 `sjms >pwsh!`、`pathpilot >cmd admin`；
+/// - 历史清理：输入 `clear` / `>clear` 一键清空非收藏历史（保留 ★ 收藏）；
+///   输入 `clean` / `prune` / `>clean` 立即触发失效路径全量巡检。
 /// </summary>
 public static class WaveCommandParser
 {
@@ -29,36 +39,65 @@ public static class WaveCommandParser
     {
         if (string.IsNullOrWhiteSpace(rawInput))
         {
-            return new WaveCommandParseResult(string.Empty, null, false);
+            return new WaveCommandParseResult(string.Empty, null, false, WaveBuiltInAction.None);
         }
 
         var trimmed = rawInput.Trim();
 
-        // 1. 显式命令分隔符 `>`（如 `>pwsh!`、`sjms >cmd admin`）
+        // 1. 显式命令分隔符 `>`（如 `>pwsh!`、`sjms >cmd admin`、`>clear`、`>clean`）
         var gtIdx = trimmed.IndexOf('>');
         if (gtIdx >= 0)
         {
             var filterPart = trimmed[..gtIdx].Trim();
             var cmdPart = trimmed[(gtIdx + 1)..].Trim();
+
+            if (string.IsNullOrEmpty(filterPart))
+            {
+                var builtIn = TryParseBuiltInAction(cmdPart);
+                if (builtIn != WaveBuiltInAction.None)
+                {
+                    return new WaveCommandParseResult(string.Empty, null, false, builtIn);
+                }
+            }
+
             var cmd = TryParseShellSpec(cmdPart);
             return new WaveCommandParseResult(
                 FilterQuery: filterPart,
                 ShellCommand: cmd,
-                UseHoveredAnchor: string.IsNullOrEmpty(filterPart));
+                UseHoveredAnchor: string.IsNullOrEmpty(filterPart),
+                BuiltInAction: WaveBuiltInAction.None);
         }
 
-        // 2. 悬停直输模式（如 `pwsh`、`cmd!`、`powershell admin`、`wt!`）：
-        // 仍然保留 FilterQuery 供用户鼠标点击同名目录，同时在顶部提示按 Enter 启动对应终端
+        // 2. 内置光波清理指令（clear / clean / prune）：保留 FilterQuery 以防真有同名文件夹可供鼠标点击
+        var directBuiltIn = TryParseBuiltInAction(trimmed);
+        if (directBuiltIn != WaveBuiltInAction.None)
+        {
+            return new WaveCommandParseResult(trimmed, null, false, directBuiltIn);
+        }
+
+        // 3. 悬停直输终端模式（如 `pwsh`、`cmd!`、`powershell admin`、`wt!`）
         var directCmd = TryParseShellSpec(trimmed);
         if (directCmd != null)
         {
             return new WaveCommandParseResult(
                 FilterQuery: trimmed,
                 ShellCommand: directCmd,
-                UseHoveredAnchor: true);
+                UseHoveredAnchor: true,
+                BuiltInAction: WaveBuiltInAction.None);
         }
 
-        return new WaveCommandParseResult(trimmed, null, false);
+        return new WaveCommandParseResult(trimmed, null, false, WaveBuiltInAction.None);
+    }
+
+    public static WaveBuiltInAction TryParseBuiltInAction(string? spec)
+    {
+        if (string.IsNullOrWhiteSpace(spec)) return WaveBuiltInAction.None;
+        return spec.Trim().ToLowerInvariant() switch
+        {
+            "clear" or "cls" => WaveBuiltInAction.ClearHistory,
+            "clean" or "prune" => WaveBuiltInAction.PruneMissing,
+            _ => WaveBuiltInAction.None
+        };
     }
 
     public static WaveShellCommand? TryParseShellSpec(string? spec)

@@ -38,6 +38,7 @@ public partial class OverlayWindow : Window
 
     public event Action<string>? PathJumpRequested;
     public event Action<string, WaveShellCommand>? ShellCommandRequested;
+    public event Action<WaveBuiltInAction>? BuiltInActionRequested;
     public event Action<WaveNode>? FavoriteToggleRequested;
     public event Action<string>? PathCopyRequested;
     public event Action<DeleteResolution>? PathDeleteRequested;
@@ -428,10 +429,22 @@ public partial class OverlayWindow : Window
         Dispatcher.BeginInvoke(TriggerCopyCurrentTarget);
     }
 
+    public void DispatchSelectAll()
+    {
+        Dispatcher.BeginInvoke(() => _renderer.ToggleSelectAllForClear());
+    }
+
     public void DispatchDeleteHovered()
     {
         Dispatcher.BeginInvoke(() =>
         {
+            if (_renderer.IsSelectAllActive)
+            {
+                _renderer.CancelSelectAll();
+                BuiltInActionRequested?.Invoke(WaveBuiltInAction.ClearHistory);
+                return;
+            }
+
             var res = _renderer.ResolveDeleteTarget();
             if (res.Kind != DeleteTargetKind.None)
             {
@@ -485,11 +498,15 @@ public partial class OverlayWindow : Window
             SearchQueryChanged?.Invoke(string.Empty);
             if (confirmed == null) return;
 
-            if (confirmed.ShellCommand != null)
+            if (confirmed.BuiltInAction != WaveBuiltInAction.None)
+            {
+                BuiltInActionRequested?.Invoke(confirmed.BuiltInAction);
+            }
+            else if (confirmed.ShellCommand != null && !string.IsNullOrEmpty(confirmed.Path))
             {
                 ShellCommandRequested?.Invoke(confirmed.Path, confirmed.ShellCommand);
             }
-            else
+            else if (!string.IsNullOrEmpty(confirmed.Path))
             {
                 PathJumpRequested?.Invoke(confirmed.Path);
             }

@@ -24,6 +24,7 @@ internal static class NativeMethods
     public const int VK_RETURN = 0x0D;
     public const int VK_ESCAPE = 0x1B;
     public const int VK_DELETE = 0x2E;
+    public const int VK_A = 0x41;
     public const int VK_C = 0x43;
     public const int VK_SHIFT = 0x10;
     public const int VK_CONTROL = 0x11;
