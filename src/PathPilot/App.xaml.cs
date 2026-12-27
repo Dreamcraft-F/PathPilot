@@ -599,26 +599,17 @@ public partial class App : System.Windows.Application
 
     private static Icon CreateMinimalWaveIcon()
     {
-        using var bmp = new Bitmap(32, 32);
-        using var g = Graphics.FromImage(bmp);
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        g.Clear(Color.Transparent);
-        var c1 = Color.FromArgb(238, 241, 245, 249);
-        var c2 = Color.FromArgb(145, 186, 230, 253);
-        using var pen = new Pen(c1, 2.4f);
-        g.DrawBezier(pen, 3, 18, 10, 6, 22, 26, 29, 14);
-        using var pen2 = new Pen(c2, 1.4f);
-        g.DrawBezier(pen2, 4, 21, 12, 10, 20, 28, 28, 17);
-        var hIcon = bmp.GetHicon();
         try
         {
-            using var temp = Icon.FromHandle(hIcon);
-            return (Icon)temp.Clone();
+            using var stream = typeof(App).Assembly.GetManifestResourceStream("PathPilot.Assets.app.ico");
+            if (stream != null)
+            {
+                return new Icon(stream, new System.Drawing.Size(32, 32));
+            }
         }
-        finally
-        {
-            NativeMethods.DestroyIcon(hIcon);
-        }
+        catch { }
+
+        return SystemIcons.Application;
     }
 
     private void LogCrash(string kind, Exception ex)

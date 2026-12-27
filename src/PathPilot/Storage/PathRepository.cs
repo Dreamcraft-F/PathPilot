@@ -70,19 +70,10 @@ public sealed class PathRepository : IDisposable
                     is_deleted      INTEGER NOT NULL DEFAULT 0
                 );
 
-                CREATE TABLE IF NOT EXISTS visit_events (
-                    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-                    norm_path       TEXT    NOT NULL,
-                    display_path    TEXT    NOT NULL,
-                    timestamp_utc   INTEGER NOT NULL,
-                    dwell_ms        INTEGER NOT NULL DEFAULT 0,
-                    window_hwnd     INTEGER NOT NULL DEFAULT 0
-                );
+                DROP TABLE IF EXISTS visit_events;
 
                 CREATE INDEX IF NOT EXISTS idx_records_active_last
                     ON path_records(is_deleted, is_favorite DESC, last_visit_utc DESC);
-                CREATE INDEX IF NOT EXISTS idx_events_time
-                    ON visit_events(timestamp_utc DESC);
                 """;
             cmd.ExecuteNonQuery();
         }
@@ -122,21 +113,6 @@ public sealed class PathRepository : IDisposable
                 upsert.Parameters.AddWithValue("$now", nowUnix);
                 upsert.Parameters.AddWithValue("$dwell", Math.Max(0L, initialDwellMs));
                 upsert.ExecuteNonQuery();
-            }
-
-            using (var ev = _conn.CreateCommand())
-            {
-                ev.Transaction = tx;
-                ev.CommandText = """
-                    INSERT INTO visit_events (norm_path, display_path, timestamp_utc, dwell_ms, window_hwnd)
-                    VALUES ($norm, $display, $now, $dwell, $hwnd);
-                    """;
-                ev.Parameters.AddWithValue("$norm", norm);
-                ev.Parameters.AddWithValue("$display", display);
-                ev.Parameters.AddWithValue("$now", nowUnix);
-                ev.Parameters.AddWithValue("$dwell", Math.Max(0L, initialDwellMs));
-                ev.Parameters.AddWithValue("$hwnd", windowHwnd);
-                ev.ExecuteNonQuery();
             }
 
             tx.Commit();

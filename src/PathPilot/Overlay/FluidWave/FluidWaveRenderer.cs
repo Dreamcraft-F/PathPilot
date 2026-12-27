@@ -40,7 +40,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     {
         public float Origin;
         public float Radius;
-        public float Speed = 0.95f;
+        public float Speed = 0.64f;
         public float Strength;
         public float Alpha = 1f;
     }
@@ -67,6 +67,17 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     private static readonly float[] PrimePeriods = { 3.1f, 4.4f, 5.7f, 3.8f, 4.9f };
     private static readonly float[] PrimeOffsets = { 0.12f, 0.56f, 0.84f, 0.35f, 0.72f };
     private static readonly float[] SegGradientStops = { 0f, 0.10f, 0.23f, 0.36f, 0.50f, 0.64f, 0.77f, 0.90f, 1f };
+    private static readonly string[] MicroTips =
+    {
+        "小提示 · 中键或 Ctrl+C 复制当前悬停路径",
+        "小提示 · 展开后直接打拼音首字母秒筛目录",
+        "小提示 · 悬停目录输入 pwsh / cmd + Enter 打开终端",
+        "小提示 · 终端名后加 ! 管理员启动（如 cmd! / pwsh!）",
+        "小提示 · 右键主节点收藏，滚轮浏览更多历史",
+        "小提示 · 悬停节点或支脉按 Delete 精准移除",
+        "小提示 · 按 Ctrl+A 或输入 clear 清空非收藏历史",
+        "小提示 · 拖拽文件到屏幕边缘可快速移动或复制归档"
+    };
 
     private readonly SKTypeface _tfRegular;
     private readonly SKTypeface _tfMedium;
@@ -118,6 +129,8 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     private string? _commandAnchorPath;
     private string _whisperText = string.Empty;
     private float _whisperAlpha;
+    private int _currentTipIndex = -1;
+    private bool _wasExpandedForTip;
 
     private float _time;
     private float _lastW = 500f;
@@ -570,7 +583,10 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             }
         }
 
-        _expandSpring.Step(120f, 14f, dt);
+        // 收起时使用更柔顺的弹簧参数，避免跳转瞬间波浪猛弹引起视觉跳动
+        var expStiff = _expandSpring.Target > 0.5f ? 120f : 92f;
+        var expDamp = _expandSpring.Target > 0.5f ? 14f : 13.5f;
+        _expandSpring.Step(expStiff, expDamp, dt);
         _crestSpring.Step(155f, 16f, dt);
         _crestAmpSpring.Step(110f, 13f, dt);
         _scrollSpring.Step(150f, 17f, dt);
@@ -578,11 +594,24 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         _lastLayout = ComputeNodeLayout(width, height);
         UpdateInteraction(_lastLayout, width, height, dt);
 
+        // 每次光波新展开时随机轮换一条不重复的极简小提示
+        if (IsExpanded && !_wasExpandedForTip)
+        {
+            _wasExpandedForTip = true;
+            var next = Random.Shared.Next(MicroTips.Length);
+            if (next == _currentTipIndex) next = (next + 1) % MicroTips.Length;
+            _currentTipIndex = next;
+        }
+        else if (!IsExpanded && _expandSpring.Val < 0.08f)
+        {
+            _wasExpandedForTip = false;
+        }
+
         for (var i = _ripples.Count - 1; i >= 0; i--)
         {
             var r = _ripples[i];
             r.Radius += r.Speed * dt;
-            r.Alpha -= 0.72f * dt;
+            r.Alpha -= 0.92f * dt;
             if (r.Alpha <= 0f) _ripples.RemoveAt(i);
         }
 
@@ -621,7 +650,15 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
         if (!string.IsNullOrEmpty(SearchQuery) && exp > 0.1f) DrawFloatingSearch(canvas, pal, exp, width, height);
         else if (IsSelectAllActive && exp > 0.1f) DrawSelectAllBanner(canvas, pal, exp, width, height);
-        if (_whisperAlpha > 0.01f) DrawWhisper(canvas, pal, width, height);
+
+        if (_whisperAlpha > 0.01f)
+        {
+            DrawWhisper(canvas, pal, width, height);
+        }
+        else if (exp > 0.35f && _currentTipIndex >= 0 && string.IsNullOrEmpty(SearchQuery) && !IsSelectAllActive)
+        {
+            DrawMicroTip(canvas, pal, exp, width, height);
+        }
     }
 
     private List<LayoutEntry> ComputeNodeLayout(float width, float height)
@@ -915,8 +952,10 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
         foreach (var r in _ripples)
         {
+            // 宽波包柔顺液态余弦涟漪（彻底消除高频率 Sin(50d) 在资源管理器启动掉帧时的频闪卡顿感）
             var d = MathF.Abs(localU - r.Origin) - r.Radius;
-            y += MathF.Exp(-(d * d) / 0.0024f) * MathF.Sin(d * 50f) * r.Strength * r.Alpha * (14f - layerIdx * 3f) * edgeEnv;
+            var easeAlpha = r.Alpha * r.Alpha;
+            y += MathF.Exp(-(d * d) / 0.0095f) * MathF.Cos(d * 18f) * r.Strength * easeAlpha * (11.5f - layerIdx * 2.6f) * edgeEnv;
         }
 
         return y;
@@ -1786,6 +1825,20 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         };
         var y = Dock == DockEdge.Bottom ? 22f : height - 28f;
         DrawTextAligned(canvas, _whisperText, x, y, _fontCrumb, WithAlphaFactor(pal.Accent, a), SKTextAlign.Center);
+    }
+
+    private void DrawMicroTip(SKCanvas canvas, WavePalette pal, float exp, float width, float height)
+    {
+        if (_currentTipIndex < 0 || _currentTipIndex >= MicroTips.Length) return;
+        var a = Math.Clamp((exp - 0.35f) / 0.65f, 0f, 1f) * 0.52f;
+        var x = Dock switch
+        {
+            DockEdge.Right => width - 220f,
+            DockEdge.Left => 220f,
+            _ => width * 0.5f
+        };
+        var y = Dock == DockEdge.Bottom ? 22f : height - 28f;
+        DrawTextAligned(canvas, MicroTips[_currentTipIndex], x, y, _fontCrumb, WithAlphaFactor(pal.Muted, a), SKTextAlign.Center);
     }
 
     private NodeVisual GetVisual(string key, float initX, float initY)
