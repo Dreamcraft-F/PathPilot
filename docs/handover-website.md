@@ -11,7 +11,7 @@
 - **成品安装包位置**：`dist/PathPilot-win-x64.zip`（**5.72 MB**，仅 4 个纯净文件：`PathPilot.exe`、`Uninstall.exe`、`libSkiaSharp.dll`、`e_sqlite3.dll`，不含任何 `txt` 或 `data\`）
 - **本机环境备注**：
   - OS：Windows 11（2560×1440 @ 150% DPI）
-  - `.NET 8` 运行环境已恢复（已安装 `Microsoft.WindowsDesktop.App 8.0.34` 运行时，可直接运行客户端；若后续需要重新编译 C# 客户端或打 `-SelfContained` 独立版，只需补装 `.NET 8 SDK`：`winget install Microsoft.DotNet.SDK.8`）。
+  - `.NET 8` 开发与运行环境已全部就绪（已安装 `.NET 8 SDK 8.0.428` 与 Desktop Runtime，可直接运行客户端，也可随时重新编译或打 `-SelfContained` 独立版）。
 
 ---
 
