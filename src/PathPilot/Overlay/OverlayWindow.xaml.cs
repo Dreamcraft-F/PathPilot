@@ -11,8 +11,8 @@ namespace PathPilot.Overlay;
 
 public partial class OverlayWindow : Window
 {
-    private const double RightDockBandWidth = 580;
-    private const double BottomDockBandHeight = 310;
+    private const double RightDockBandWidth = 720;
+    private const double BottomDockBandHeight = 340;
 
     private readonly IOverlayRenderer _renderer;
     private readonly BackdropLuminanceSampler _backdropSampler = new();
@@ -56,14 +56,14 @@ public partial class OverlayWindow : Window
         var work = SystemParameters.WorkArea;
         if (_renderer.Dock == DockEdge.Right)
         {
-            Width = Math.Min(RightDockBandWidth, work.Width * 0.45);
+            Width = Math.Min(RightDockBandWidth, work.Width * 0.55);
             Height = work.Height;
             Left = work.Right - Width;
             Top = work.Top;
         }
         else if (_renderer.Dock == DockEdge.Left)
         {
-            Width = Math.Min(RightDockBandWidth, work.Width * 0.45);
+            Width = Math.Min(RightDockBandWidth, work.Width * 0.55);
             Height = work.Height;
             Left = work.Left;
             Top = work.Top;
@@ -71,7 +71,7 @@ public partial class OverlayWindow : Window
         else
         {
             Width = work.Width;
-            Height = Math.Min(BottomDockBandHeight, work.Height * 0.4);
+            Height = Math.Min(BottomDockBandHeight, work.Height * 0.45);
             Left = work.Left;
             Top = work.Bottom - Height;
         }
