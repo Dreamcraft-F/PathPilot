@@ -93,4 +93,30 @@ public sealed class LocalLcaClustererTests
         Assert.Equal("design", hit.Label);
         Assert.Equal(@"D:\Workspace\Projects\Pathpilot\docs\design", hit.RootPath);
     }
+
+    [Fact]
+    public void Clusterer_SubsumesParentSelfAndAvoidsDuplicateSubtreeClusters()
+    {
+        var clusterer = new LocalLcaClusterer();
+        var records = new[]
+        {
+            Make(@"D:\Workspace\Notes", 1),
+            Make(@"D:\Workspace\Notes\设计模式", 2),
+            Make(@"D:\Workspace\Notes\老杜", 3),
+            Make(@"D:\Workspace\Notes\javaWeb黑马", 4),
+            Make(@"D:\Workspace\Notes\hsp-java", 5),
+            Make(@"D:\Workspace\Notes\函数式编程", 6),
+            Make(@"D:\Workspace\Notes\函数式编程\doc", 7)
+        };
+
+        var nodes = clusterer.BuildNodes(records);
+
+        // 所有条目应干净收敛为唯一的 Notes 节点：既不出现“(根目录)”，也不出现重复的独立“函数式编程”节点
+        var notes = Assert.Single(nodes);
+        Assert.True(notes.IsCluster);
+        Assert.Equal("Notes", notes.Label);
+        Assert.Equal(5, notes.Branches.Count);
+        Assert.DoesNotContain(notes.Branches, b => b.RelativeParts.Contains("(根目录)"));
+        Assert.Contains(notes.Branches, b => string.Join("/", b.RelativeParts) == "函数式编程/doc");
+    }
 }

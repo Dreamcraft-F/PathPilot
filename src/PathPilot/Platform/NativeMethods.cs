@@ -133,6 +133,14 @@ internal static class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern IntPtr FindWindowEx(IntPtr parentHandle, IntPtr childAfter, string? lclassName, string? windowTitle);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
+
+    /// <summary>
+    /// 检测系统当前是否正在进行文件/对象拖放（Explorer / 桌面拖动文件时会创建 SysDragImage 分层窗口）。
+    /// </summary>
+    public static bool IsSystemDragInProgress() => FindWindow("SysDragImage", null) != IntPtr.Zero;
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsIconic(IntPtr hWnd);

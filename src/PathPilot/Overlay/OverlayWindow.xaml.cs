@@ -160,16 +160,21 @@ public partial class OverlayWindow : Window
         var dt = (float)Math.Clamp(now - _lastSeconds, 0.001, 0.05);
         _lastSeconds = now;
 
-        // 通过全局光标位置 + 鼠标按键态实时感知，并动态切换内核级 WS_EX_TRANSPARENT 实现 100% 真穿透
+        // 通过全局光标位置 + 鼠标按键态 + 系统拖放态 (SysDragImage) 实时感知：
+        // - 平时拖动浏览器滚动条：无 SysDragImage，保持 100% WS_EX_TRANSPARENT 穿透零干扰；
+        // - 从桌面/资源管理器拖文件到屏幕边缘：检测到 SysDragImage，立刻解除穿透并唤醒光波接收原生 Drag&Drop！
         var leftButtonDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
+        var sysDragActive = leftButtonDown && NativeMethods.IsSystemDragInProgress();
+        var effectiveDragging = _isDraggingFile || sysDragActive;
         var pointerInteractive = false;
+
         if (NativeMethods.GetCursorPos(out var pt) && ActualWidth > 1 && ActualHeight > 1)
         {
             try
             {
                 var local = PointFromScreen(new System.Windows.Point(pt.X, pt.Y));
                 var inside = local.X >= -2 && local.X <= ActualWidth + 2 && local.Y >= -2 && local.Y <= ActualHeight + 2;
-                _renderer.UpdatePointer((float)local.X, (float)local.Y, inside, _isDraggingFile, leftButtonDown);
+                _renderer.UpdatePointer((float)local.X, (float)local.Y, inside, effectiveDragging, leftButtonDown);
                 pointerInteractive = inside && _renderer.IsPointInteractive(
                     (float)local.X, (float)local.Y, (float)ActualWidth, (float)ActualHeight);
             }
@@ -179,7 +184,7 @@ public partial class OverlayWindow : Window
             }
         }
 
-        // 关键修复：对于 WPF Layered 透明窗口，必须动态切换 WS_EX_TRANSPARENT 才能让点击 100% 穿透给浏览器滚动条
+        // 拖动真实文件进入边缘感应区或展开区时，立刻关闭穿透让 WPF 接管 DragOver/Drop
         SetClickThrough(!pointerInteractive && !_isDraggingFile);
 
         // 每 350ms 采样 7 段真实背景色，生成液态同色系折射渐变 + 文字明暗自适应

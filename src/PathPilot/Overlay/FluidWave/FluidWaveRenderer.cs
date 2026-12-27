@@ -245,7 +245,8 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             var node = _nodes.FirstOrDefault(n => n.Key == _activeKey);
             if (node != null)
             {
-                var path = node.IsCluster && node.Branches.Count > 0 ? node.Branches[0].FullPath : node.RootPath;
+                // 点击聚合主节点本身直接打开该根目录（例如点 Notes 打开 D:\Workspace\Notes），点击左侧支脉则打开具体子目录
+                var path = node.RootPath;
                 TriggerRipple(ratio, 1.35f);
                 ShowWhisper($"→ {path}");
                 ClearInteractionAfterJump();
@@ -353,15 +354,15 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     {
         if (x < 0 || y < 0 || x > width || y > height) return false;
 
-        // 休眠态：全穿透（仅在拖文件经过边缘时允许接管拖放）
+        // 休眠态：全穿透（仅在系统正在拖放文件且靠近边缘 26px 时立刻解除穿透并接管拖放）
         if (_expandSpring.Val < 0.08f && string.IsNullOrEmpty(SearchQuery))
         {
             if (!_draggingFile) return false;
             return Dock switch
             {
-                DockEdge.Right => x >= width - 16f && y >= SideTopSafeZone && y <= height - SideBottomSafeZone,
-                DockEdge.Left => x <= 16f && y >= SideTopSafeZone && y <= height - SideBottomSafeZone,
-                _ => y >= height - 16f
+                DockEdge.Right => x >= width - 26f && y >= SideTopSafeZone && y <= height - SideBottomSafeZone,
+                DockEdge.Left => x <= 26f && y >= SideTopSafeZone && y <= height - SideBottomSafeZone,
+                _ => y >= height - 26f
             };
         }
 
@@ -541,17 +542,18 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         }
         else
         {
-            // 休眠态唤醒判定：必须「贴死物理边缘 <=5px + 左键未按下（绝不干扰拖动滚动条）+ 避开右上角安全区 + 轻驻 100ms」
+            // 休眠态唤醒判定：平时贴边 <=5px 且左键未按下轻驻 25ms；若正在拖文件 (SysDragImage)，靠近边缘 24px 立刻唤醒！
             var atPhysicalEdge = false;
+            var wakeBand = _draggingFile ? 24f : EdgeWakeBandPx;
             if (_mouseInside && (!_mouseButtonDown || _draggingFile))
             {
                 atPhysicalEdge = Dock switch
                 {
-                    DockEdge.Right => _mouseX >= width - EdgeWakeBandPx && _mouseX <= width + 2f &&
+                    DockEdge.Right => _mouseX >= width - wakeBand && _mouseX <= width + 2f &&
                                       _mouseY >= SideTopSafeZone && _mouseY <= height - SideBottomSafeZone,
-                    DockEdge.Left => _mouseX <= EdgeWakeBandPx && _mouseX >= -2f &&
+                    DockEdge.Left => _mouseX <= wakeBand && _mouseX >= -2f &&
                                      _mouseY >= SideTopSafeZone && _mouseY <= height - SideBottomSafeZone,
-                    _ => _mouseY >= height - EdgeWakeBandPx && _mouseY <= height + 2f &&
+                    _ => _mouseY >= height - wakeBand && _mouseY <= height + 2f &&
                          _mouseX >= width * 0.10f && _mouseX <= width * 0.90f
                 };
             }
