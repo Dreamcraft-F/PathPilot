@@ -5,6 +5,14 @@ dist/
 publish/
 artifacts/
 
+# Website (Node / Vite / rendered video outputs)
+node_modules/
+website/dist/
+website/renders/
+website/.vite/
+*.tsbuildinfo
+*.local
+
 # IDE & Editor
 .vs/
 .vscode/
