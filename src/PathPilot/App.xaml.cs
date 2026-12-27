@@ -81,6 +81,16 @@ public partial class App : System.Windows.Application
             if (exArgs.ExceptionObject is Exception ex) LogCrash("UnhandledException", ex);
         };
 
+        // 支持图形化卸载界面：PathPilot.exe --uninstall-ui（由同目录 Uninstall.exe 零黑框唤起）
+        if (e.Args.Any(a => a.Equals("--uninstall-ui", StringComparison.OrdinalIgnoreCase)))
+        {
+            _isUninstalling = true;
+            var ui = new UninstallWindow(_startupManager);
+            ui.ShowDialog();
+            Shutdown();
+            return;
+        }
+
         // 支持命令行静默卸载：PathPilot.exe --uninstall（仅清自启）/ --uninstall-all（清自启 + 本地 data 目录）
         if (TryHandleCliUninstall(e.Args))
         {

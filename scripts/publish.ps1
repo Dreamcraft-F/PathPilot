@@ -9,6 +9,7 @@ $env:PATH = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $projPath = Join-Path $repoRoot "src\PathPilot\PathPilot.csproj"
+$uninstProj = Join-Path $repoRoot "src\PathPilot.Uninstaller\PathPilot.Uninstaller.csproj"
 $outDir   = Join-Path $repoRoot "dist\PathPilot"
 
 Write-Host "=== PathPilot v2 绿色便携版构建脚本 ===" -ForegroundColor Cyan
@@ -48,66 +49,23 @@ dotnet publish $projPath `
     --nologo
 
 if ($LASTEXITCODE -ne 0) {
-    throw "dotnet publish 失败（退出码 $LASTEXITCODE）"
+    throw "dotnet publish PathPilot 失败（退出码 $LASTEXITCODE）"
 }
 
-# 生成同目录一键卸载清理脚本（严格 CRLF 换行 + start /wait 等待 GUI 退出码 + 无括号 goto 防 cmd 语法坑）
-$uninstallBat = @'
-@echo off
-chcp 65001 >nul
-echo ====================================================
-echo   PathPilot v2 绿色版清理与卸载工具
-echo ====================================================
-echo.
-echo [1] 仅移除开机自启项并退出程序（保留同级 data 目录）
-echo [2] 彻底清理：移除开机自启项 + 删除同级 data 目录并退出
-echo [0] 取消
-echo.
-set "choice="
-set /p "choice=请选择 (1/2/0): "
-if "%choice%"=="1" goto DO_UNINSTALL
-if "%choice%"=="2" goto DO_UNINSTALL_ALL
-echo.
-echo 已取消。
-pause
-exit /b 0
+# 构建同目录零黑框图形卸载引导器 Uninstall.exe（双击直接弹出 Win11 现代 WPF 卸载界面）
+dotnet publish $uninstProj `
+    -c Release `
+    -r win-x64 `
+    --self-contained $scFlag `
+    -p:PublishSingleFile=true `
+    -p:DebugType=None `
+    -p:DebugSymbols=false `
+    -o $outDir `
+    --nologo
 
-:DO_UNINSTALL
-echo.
-echo 正在退出 PathPilot 并清理开机自启项...
-start "" /wait "%~dp0PathPilot.exe" --uninstall
-if errorlevel 1 goto UNINSTALL_FAIL
-echo.
-echo 已清除自启项并退出程序，data 目录已保留。直接删除本文件夹即可完成卸载。
-pause
-exit /b 0
-
-:DO_UNINSTALL_ALL
-echo.
-echo 正在退出 PathPilot 并彻底清理自启项与 data 数据目录...
-start "" /wait "%~dp0PathPilot.exe" --uninstall-all
-if errorlevel 1 goto UNINSTALL_ALL_FAIL
-echo.
-echo 已彻底清除自启项与 data 数据目录。直接删除本文件夹即可实现零残留卸载。
-pause
-exit /b 0
-
-:UNINSTALL_FAIL
-echo.
-echo 清理未完成（可能取消了 UAC 授权，极速自启任务尚未移除）。
-pause
-exit /b 1
-
-:UNINSTALL_ALL_FAIL
-echo.
-echo 清理未完成（可能取消了 UAC 授权，已保护 data 目录不被误删）。
-pause
-exit /b 1
-'@
-
-# Windows cmd.exe 在 chcp 65001 下要求批处理文件必须为 CRLF (\r\n) 换行，否则会算错偏移闪退！
-$uninstallBatCrlf = ($uninstallBat -replace "`r?`n", "`r`n")
-[System.IO.File]::WriteAllText((Join-Path $outDir "uninstall.bat"), $uninstallBatCrlf, [System.Text.UTF8Encoding]::new($false))
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet publish Uninstall.exe 失败（退出码 $LASTEXITCODE）"
+}
 
 # 生成面向用户的极简使用说明
 $guideTxt = @'
@@ -132,9 +90,9 @@ PathPilot v2.0 绿色便携版 · 使用说明
                支持搜索组合如 sjms >pwsh!
    - 拖放归档：拖文件到光波边缘松手即移动/复制（按住 Ctrl 复制，Shift 移动）
 
-3. 升级与彻底卸载
-   - 保留数据升级：将新版 PathPilot.exe 与 dll 覆盖进本目录，保留 data\ 即可。
-   - 零残留卸载：双击同级 uninstall.bat 清除自启项与 data\，然后直接删除整个文件夹即可。
+3. 升级与零残留卸载
+   - 保留数据升级：将新版程序文件覆盖进本目录，保留 data\ 即可。
+   - 图形化一键卸载：双击同级 Uninstall.exe（无黑框，现代界面），可勾选是否一并删除 data\ 及程序文件。
 '@
 $guideTxtCrlf = ($guideTxt -replace "`r?`n", "`r`n")
 [System.IO.File]::WriteAllText((Join-Path $outDir "使用说明.txt"), $guideTxtCrlf, [System.Text.UTF8Encoding]::new($false))

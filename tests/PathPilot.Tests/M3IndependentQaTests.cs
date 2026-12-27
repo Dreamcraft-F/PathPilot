@@ -611,4 +611,22 @@ public sealed class M3IndependentQaTests : IDisposable
         Assert.False(renderer.IsSelectAllActive);
         Assert.True(renderer.IsExpanded);
     }
+
+    [Fact]
+    public void UninstallWindow_SafeSelfCleanup_OnlyAllowsPortableDirAndNeverUsesRecursiveRmdir()
+    {
+        var dir = CreateSubDir("MockPortableUninstall");
+        Assert.False(UninstallWindow.CanScheduleSafeSelfCleanup(dir));
+        Assert.False(UninstallWindow.CanScheduleSafeSelfCleanup(@"D:\"));
+
+        File.WriteAllText(Path.Combine(dir, "PathPilot.exe"), "");
+        File.WriteAllText(Path.Combine(dir, "Uninstall.exe"), "");
+        Assert.True(UninstallWindow.CanScheduleSafeSelfCleanup(dir));
+
+        var cmd = UninstallWindow.BuildSafeWhitelistCleanupCommand(dir);
+        Assert.Contains("PathPilot.exe", cmd);
+        Assert.Contains("Uninstall.exe", cmd);
+        Assert.DoesNotContain("/s", cmd, StringComparison.OrdinalIgnoreCase); // 绝不能用 rd /s 误删用户无关文件
+        Assert.Contains($"rd \"{dir}\"", cmd);
+    }
 }
