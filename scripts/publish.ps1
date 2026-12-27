@@ -12,7 +12,7 @@ $projPath = Join-Path $repoRoot "src\PathPilot\PathPilot.csproj"
 $uninstProj = Join-Path $repoRoot "src\PathPilot.Uninstaller\PathPilot.Uninstaller.csproj"
 $outDir   = Join-Path $repoRoot "dist\PathPilot"
 
-Write-Host "=== PathPilot v2 绿色便携版构建脚本 ===" -ForegroundColor Cyan
+Write-Host "=== PathPilot 绿色便携版构建脚本 ===" -ForegroundColor Cyan
 
 # 若当前有正在运行的 PathPilot，先温和停止并等待内核释放原生 DLL 映射锁
 $running = Get-Process -Name "PathPilot" -ErrorAction SilentlyContinue
@@ -31,6 +31,9 @@ if (Test-Path $outDir) {
 
 $scFlag = if ($SelfContained) { "true" } else { "false" }
 Write-Host "模式: $(if ($SelfContained) { '独立自带运行时 (Self-Contained R2R)' } else { '轻量绿色版 (依赖本机 .NET 8 R2R，零临时目录解压)' })" -ForegroundColor Yellow
+
+# 清理旧 apphost 缓存，确保每次修改 .ico 图标都 100% 重新注入 exe
+Get-ChildItem -Path (Join-Path $repoRoot "src") -Recurse -Filter "apphost.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
 # 关键点：
 # - PublishSingleFile=true + IncludeNativeLibrariesForSelfExtract=false：
@@ -69,7 +72,7 @@ if ($LASTEXITCODE -ne 0) {
 
 # 自动打包标准分发 ZIP（严格排除开发期可能残留的 data\ 目录，包含顶层 PathPilot\ 文件夹）
 $distRoot = Join-Path $repoRoot "dist"
-$zipName  = if ($SelfContained) { "PathPilot-v2.0.0-win-x64-standalone.zip" } else { "PathPilot-v2.0.0-win-x64.zip" }
+$zipName  = if ($SelfContained) { "PathPilot-win-x64-standalone.zip" } else { "PathPilot-win-x64.zip" }
 $zipPath  = Join-Path $distRoot $zipName
 $stageDir = Join-Path $env:TEMP ("PathPilot_Stage_" + [Guid]::NewGuid().ToString("N"))
 $stageApp = Join-Path $stageDir "PathPilot"

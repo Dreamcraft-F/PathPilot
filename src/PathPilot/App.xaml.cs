@@ -28,7 +28,7 @@ public partial class App : System.Windows.Application
         System.Windows.Media.RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
     }
 
-    private const string MutexName = @"Local\PathPilot_v2_SingleInstance_Mutex";
+    private const string MutexName = @"Local\PathPilot_SingleInstance_Mutex";
 
     private Mutex? _singleInstanceMutex;
     private bool _ownsMutex;
@@ -444,7 +444,7 @@ public partial class App : System.Windows.Application
 
         _trayIcon = new WinForms.NotifyIcon
         {
-            Text = "PathPilot v2 · 活体光波",
+            Text = "PathPilot",
             Icon = CreateMinimalWaveIcon(),
             Visible = true
         };
