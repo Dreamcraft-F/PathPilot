@@ -1054,4 +1054,33 @@ public sealed class IndependentQaTests : IDisposable
         Assert.Equal(@"D:\", psi.FileName);
         Assert.True(string.IsNullOrEmpty(psi.Arguments));
     }
+
+    [Fact]
+    public void Regression_FavoriteClusterRootOnly_DeletingTempChildLeavesZeroMissingFavorites()
+    {
+        var repo = CreateIsolatedRepo();
+        var checker = new PathExistenceChecker();
+        var clusterer = new LocalLcaClusterer();
+
+        var rootDir = CreateDir("FavRoot", "Notes");
+        var subA = CreateDir("FavRoot", "Notes", "TempSub");
+        var subB = CreateDir("FavRoot", "Notes", "KeepSub");
+
+        repo.UpsertVisit(subA, visitTime: DateTimeOffset.UtcNow.AddMinutes(-2));
+        repo.UpsertVisit(subB, visitTime: DateTimeOffset.UtcNow.AddMinutes(-1));
+
+        // 仅收藏聚合根 Notes，不给临时子目录打收藏
+        repo.SetFavoriteByPath(rootDir, true);
+
+        var nodes1 = clusterer.BuildNodes(checker.Evaluate(repo.GetActiveRecords()).ValidRecords);
+        var cluster = Assert.Single(nodes1);
+        Assert.True(cluster.IsFavorite);
+        Assert.All(cluster.Branches, b => Assert.False(b.IsFavorite));
+
+        // 删除临时子目录 TempSub：应被静默清理，绝不残留「已失效收藏」
+        Directory.Delete(subA, recursive: true);
+        var eval2 = checker.Evaluate(repo.GetActiveRecords());
+        Assert.Empty(eval2.MissingFavorites);
+        Assert.Single(eval2.MissingNonFavorites);
+    }
 }

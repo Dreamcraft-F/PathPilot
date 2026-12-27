@@ -1136,7 +1136,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                     var slideY = by + (1f - a) * 8f;
                     var tipX = anchorX + dir * (22f + (bi % 2) * 8f);
                     tips.Add(new SKPoint(tipX, slideY));
-                    DrawBranchRow(canvas, node.RootParts, node.Branches[bi], BranchStyle == BranchStyleKind.SilkFilament ? tipX : anchorX, slideY, pal, a, bi, alignLeftSide, showTime: true);
+                    DrawBranchRow(canvas, node.RootParts, node.Branches[bi], BranchStyle == BranchStyleKind.SilkFilament ? tipX : anchorX, slideY, pal, a, bi, alignLeftSide, showTime: true, width);
                 }
 
                 if (BranchStyle == BranchStyleKind.SilkFilament)
@@ -1176,7 +1176,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                     var arcOffset = BranchStyle == BranchStyleKind.SilkFilament ? (1f - normOffset * normOffset) * 14f : 0f;
                     var bx = rightEdgeX - arcOffset + (1f - a) * 10f;
                     tips.Add(new SKPoint(bx + 10f, by));
-                    DrawBranchRow(canvas, node.RootParts, node.Branches[bi], bx + 10f, by, pal, a, bi, alignRight: true, showTime: false);
+                    DrawBranchRow(canvas, node.RootParts, node.Branches[bi], bx + 10f, by, pal, a, bi, alignRight: true, showTime: false, width);
                 }
 
                 if (BranchStyle == BranchStyleKind.SilkFilament)
@@ -1215,7 +1215,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                     var arcOffset = BranchStyle == BranchStyleKind.SilkFilament ? (1f - normOffset * normOffset) * 14f : 0f;
                     var bx = leftEdgeX + arcOffset - (1f - a) * 10f;
                     tips.Add(new SKPoint(bx - 10f, by));
-                    DrawBranchRow(canvas, node.RootParts, node.Branches[bi], bx - 10f, by, pal, a, bi, alignRight: false, showTime: false);
+                    DrawBranchRow(canvas, node.RootParts, node.Branches[bi], bx - 10f, by, pal, a, bi, alignRight: false, showTime: false, width);
                 }
 
                 if (BranchStyle == BranchStyleKind.SilkFilament)
@@ -1368,12 +1368,39 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         }
     }
 
-    private void DrawBranchRow(SKCanvas canvas, string[] rootParts, PathBranch br, float anchorX, float y, WavePalette pal, float alpha, int bi, bool alignRight, bool showTime)
+    private void DrawBranchRow(SKCanvas canvas, string[] rootParts, PathBranch br, float anchorX, float y, WavePalette pal, float alpha, int bi, bool alignRight, bool showTime, float canvasWidth)
     {
         const string sep = " / ";
         var sepW = MeasureText(_fontBranch, sep);
-        var segWidths = br.RelativeParts.Select(s => MeasureText(_fontBranch, s)).ToArray();
-        var totalSegW = segWidths.Sum() + Math.Max(0, br.RelativeParts.Length - 1) * sepW;
+        var count = br.RelativeParts.Length;
+        var displaySegs = new string[count];
+        var segWidths = new float[count];
+        for (var si = 0; si < count; si++)
+        {
+            displaySegs[si] = br.RelativeParts[si];
+            segWidths[si] = MeasureText(_fontBranch, displaySegs[si]);
+        }
+
+        // 超长支脉名动态省略，杜绝右侧贴边溢出或反向压挤光丝与主节点（点击/复制仍使用完整真实路径）
+        var maxRowW = alignRight
+            ? Math.Max(96f, anchorX - 10f - (showTime ? 62f : 24f))
+            : Math.Max(96f, canvasWidth - (anchorX + 10f) - (showTime ? 62f : 24f));
+        var sepTotalW = Math.Max(0, count - 1) * sepW;
+        var totalSegW = segWidths.Sum() + sepTotalW;
+        if (totalSegW > maxRowW && count > 0)
+        {
+            var availForText = Math.Max(48f, maxRowW - sepTotalW);
+            var perSegCap = Math.Max(36f, availForText / count);
+            for (var si = 0; si < count; si++)
+            {
+                if (segWidths[si] > perSegCap)
+                {
+                    displaySegs[si] = EllipsizeText(_fontBranch, br.RelativeParts[si], perSegCap);
+                    segWidths[si] = MeasureText(_fontBranch, displaySegs[si]);
+                }
+            }
+            totalSegW = segWidths.Sum() + sepTotalW;
+        }
 
         var cursorX = alignRight
             ? Math.Max(18f, anchorX - 10f - totalSegW)
@@ -1382,7 +1409,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         if (showTime && alignRight)
             DrawTextAligned(canvas, br.TimeLabel, cursorX - 10f, y, _fontCrumb, WithAlphaFactor(pal.Muted, alpha * 0.55f), SKTextAlign.Right);
 
-        for (var si = 0; si < br.RelativeParts.Length; si++)
+        for (var si = 0; si < count; si++)
         {
             if (si > 0)
             {
@@ -1390,16 +1417,17 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                 cursorX += sepW;
             }
 
-            var seg = br.RelativeParts[si];
+            var rawSeg = br.RelativeParts[si];
+            var shownSeg = displaySegs[si];
             var targetPath = br.IsRootSelf
                 ? br.FullPath
                 : PathRecord.JoinSegments(rootParts.Concat(br.RelativeParts.Take(si + 1)).ToArray());
             var textW = segWidths[si];
-            _activeHitRects.Add(new HitRect(cursorX - 3f, y - 11f, textW + 6f, 22f, targetPath, seg, "branch", bi));
+            _activeHitRects.Add(new HitRect(cursorX - 3f, y - 11f, textW + 6f, 22f, targetPath, rawSeg, "branch", bi));
 
             var isSegHov = _hoveredHit != null && _hoveredHit.Kind == "branch" && _hoveredHit.BranchIndex == bi && _hoveredHit.TargetPath == targetPath;
             var color = WithAlphaFactor(isSegHov ? pal.Accent : pal.Sub, alpha);
-            DrawTextAligned(canvas, seg, cursorX, y, _fontBranch, color, SKTextAlign.Left);
+            DrawTextAligned(canvas, shownSeg, cursorX, y, _fontBranch, color, SKTextAlign.Left);
 
             if (isSegHov)
             {
@@ -1430,8 +1458,31 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     {
         const string sep = " › ";
         var sepW = MeasureText(_fontCrumb, sep);
-        var widths = parts.Select(p => MeasureText(_fontCrumb, p)).ToArray();
-        var totalW = widths.Sum() + sepW * Math.Max(0, parts.Length - 1) + (trailingSep ? sepW : 0f) + (leadingSep ? sepW : 0f);
+        var displayParts = new string[parts.Length];
+        var widths = new float[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            displayParts[i] = parts[i];
+            widths[i] = MeasureText(_fontCrumb, parts[i]);
+        }
+
+        var extraSepW = sepW * Math.Max(0, parts.Length - 1) + (trailingSep ? sepW : 0f) + (leadingSep ? sepW : 0f);
+        var totalW = widths.Sum() + extraSepW;
+        var maxBarW = Math.Max(140f, width - 108f);
+        if (totalW > maxBarW && parts.Length > 1)
+        {
+            var availForText = Math.Max(80f, maxBarW - extraSepW - widths[0]);
+            var perSegCap = Math.Max(34f, availForText / (parts.Length - 1));
+            for (var i = 1; i < parts.Length; i++)
+            {
+                if (widths[i] > perSegCap)
+                {
+                    displayParts[i] = EllipsizeText(_fontCrumb, parts[i], perSegCap);
+                    widths[i] = MeasureText(_fontCrumb, displayParts[i]);
+                }
+            }
+            totalW = widths.Sum() + extraSepW;
+        }
 
         var cursorX = align switch
         {
@@ -1463,7 +1514,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             var isHov = _hoveredHit != null && _hoveredHit.Kind == "crumb" && _hoveredHit.TargetPath == targetPath;
             var baseCol = isHov ? pal.Accent : (idx == parts.Length - 1 && !isSubtleHeader && !trailingSep && !leadingSep ? pal.Sub : pal.Muted);
             var color = WithAlphaFactor(baseCol, alpha);
-            DrawTextAligned(canvas, parts[idx], cursorX, y, _fontCrumb, color, SKTextAlign.Left);
+            DrawTextAligned(canvas, displayParts[idx], cursorX, y, _fontCrumb, color, SKTextAlign.Left);
 
             if (isHov)
             {
@@ -1477,6 +1528,33 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
         if (trailingSep)
             DrawTextAligned(canvas, sep, cursorX, y, _fontCrumb, WithAlphaFactor(pal.Muted, alpha), SKTextAlign.Left);
+    }
+
+    private string EllipsizeText(SKFont font, string text, float maxWidth)
+    {
+        if (string.IsNullOrEmpty(text) || MeasureText(font, text) <= maxWidth)
+            return text;
+
+        const string ellipsis = "…";
+        var ellW = MeasureText(font, ellipsis);
+        if (ellW >= maxWidth) return ellipsis;
+
+        int lo = 1, hi = text.Length - 1, best = 1;
+        while (lo <= hi)
+        {
+            var mid = (lo + hi) >> 1;
+            var candidate = text[..mid] + ellipsis;
+            if (MeasureText(font, candidate) <= maxWidth)
+            {
+                best = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        return text[..best] + ellipsis;
     }
 
     private void DrawScrollHint(SKCanvas canvas, WavePalette pal, float exp, float width, float height)

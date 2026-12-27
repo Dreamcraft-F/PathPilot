@@ -220,6 +220,50 @@ public sealed class PathRepository : IDisposable
     }
 
     /// <summary>
+    /// 按精确路径设置收藏状态（用于收藏聚合根节点本身，而不污染其下临时子目录的收藏状态）。
+    /// 若该聚合根尚未单独入库且 isFavorite 为 true，则静默创建一条 0 访问计数的收藏记录。
+    /// </summary>
+    public void SetFavoriteByPath(string rawPath, bool isFavorite)
+    {
+        var display = PathRecord.CleanDisplay(rawPath);
+        var norm = PathRecord.Normalize(rawPath);
+        if (string.IsNullOrEmpty(norm)) return;
+
+        lock (_sync)
+        {
+            EnsureOpen();
+            if (isFavorite)
+            {
+                var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                using var cmd = _conn!.CreateCommand();
+                cmd.CommandText = """
+                    INSERT INTO path_records (
+                        id, norm_path, display_path, first_visit_utc, last_visit_utc,
+                        visit_count, total_dwell_ms, is_favorite, is_deleted
+                    )
+                    VALUES ($id, $norm, $display, $now, $now, 0, 0, 1, 0)
+                    ON CONFLICT(norm_path) DO UPDATE SET
+                        display_path = excluded.display_path,
+                        is_favorite  = 1,
+                        is_deleted   = 0;
+                    """;
+                cmd.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("N"));
+                cmd.Parameters.AddWithValue("$norm", norm);
+                cmd.Parameters.AddWithValue("$display", display);
+                cmd.Parameters.AddWithValue("$now", nowUnix);
+                cmd.ExecuteNonQuery();
+            }
+            else
+            {
+                using var cmd = _conn!.CreateCommand();
+                cmd.CommandText = "UPDATE path_records SET is_favorite = 0 WHERE norm_path = $norm;";
+                cmd.Parameters.AddWithValue("$norm", norm);
+                cmd.ExecuteNonQuery();
+            }
+        }
+    }
+
+    /// <summary>
     /// 精确按单条记录路径软删除（用于 Delete 键删除单终点节点，绝不级联误杀子目录或整盘历史）。
     /// </summary>
     public int SoftDeleteExact(string rawPath)

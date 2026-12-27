@@ -342,9 +342,18 @@ public partial class App : System.Windows.Application
     {
         if (_repository == null) return;
         var nextFav = !node.IsFavorite;
-        // 同步更新子支脉与被祖先自吸收的父目录记录 ID，彻底杜绝僵尸收藏
-        var ids = node.GetAllRecordIds().ToList();
-        _repository.SetFavoriteByIds(ids, nextFav);
+        if (nextFav)
+        {
+            // 收藏时仅精准收藏该节点自身的 RootPath（不连带把聚合下临时子目录全打上收藏，避免子目录删后残留失效收藏）
+            _repository.SetFavoriteByPath(node.RootPath, true);
+        }
+        else
+        {
+            // 取消收藏时同步清除子支脉与被祖先自吸收的父目录记录，彻底杜绝僵尸收藏
+            var ids = node.GetAllRecordIds().ToList();
+            _repository.SetFavoriteByIds(ids, false);
+            _repository.SetFavoriteByPath(node.RootPath, false);
+        }
         TriggerBackgroundExistenceSync(force: true);
         _renderer?.ShowWhisper(nextFav ? $"★ 已收藏「{node.Label}」" : $"已取消收藏「{node.Label}」");
     }
