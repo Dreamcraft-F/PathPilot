@@ -1045,4 +1045,13 @@ public sealed class IndependentQaTests : IDisposable
         Assert.Equal(1500, loaded.MinDwellMs);
         Assert.Equal(FileDropAction.Move, loaded.FileDropAction);
     }
+
+    [Fact]
+    public void Regression_JumpRouter_DriveRootPath_AvoidsTrailingBackslashQuoteEscaping()
+    {
+        var psi = JumpRouter.BuildLaunchStartInfo(@"D:\");
+        Assert.True(psi.UseShellExecute);
+        Assert.Equal(@"D:\", psi.FileName);
+        Assert.True(string.IsNullOrEmpty(psi.Arguments));
+    }
 }

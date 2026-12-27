@@ -32,15 +32,12 @@ public sealed class JumpRouter
             return new JumpResult(true, $"已激活窗口 → {targetPath}");
         }
 
-        // 2. 未找到则后台拉起新资源管理器窗口
+        // 2. 未找到则后台通过 ShellExecute 直接打开目录（避免 explorer.exe "D:\" 尾斜杠转义引号导致盘符根打不开）
         try
         {
             await Task.Run(() =>
             {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{targetPath}\"")
-                {
-                    UseShellExecute = true
-                });
+                Process.Start(BuildLaunchStartInfo(targetPath));
             });
             return new JumpResult(true, $"→ {targetPath}");
         }
@@ -49,4 +46,14 @@ public sealed class JumpRouter
             return new JumpResult(false, $"打开失败：{ex.Message}");
         }
     }
+
+    /// <summary>
+    /// 构造目录打开启动参数：使用 UseShellExecute 直接以路径为 FileName 调用系统默认文件夹处理器，
+    /// 彻底规避 Windows 命令行对盘符根目录尾随反斜杠（如 "D:\"）的引号转义问题。
+    /// </summary>
+    public static ProcessStartInfo BuildLaunchStartInfo(string targetPath) => new()
+    {
+        FileName = targetPath,
+        UseShellExecute = true
+    };
 }
