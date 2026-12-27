@@ -46,7 +46,7 @@
 | 13 | **拖放文件落点与预览提示不一致、空白处松手乱兜底、拖回原目录误改名 `(1)`** | `HandleFileDrop` 严格遵循所见即所得（悬停支脉/面包屑取该段，悬停主节点取 `RootPath`，空白区返回 `null` 取消）；`FileArchiveService` 在 Move 模式下先判父目录一致则原地跳过，再避让文件/目录同名碰撞 |
 | 14 | **祖先自吸收丢失父目录 `RecordId` 导致无法取消收藏（僵尸收藏）** | `WaveNode` 必须通过 `SubsumedRecordIds` / `GetAllRecordIds()` 完整携带被吸收祖先 ID，绝不篡改子分支的 `IsFavorite` / `LastVisitUtc` |
 | 15 | **UNC 路径切分丢失前导 `\\` 变僵尸节点** | `PathRecord.SplitSegments` 对 UNC 路径在 `parts[0]` 保留前导 `\\`（如 `\\nas`），`Normalize`/`CleanDisplay` 折叠内部多余反斜杠并保留盘符根尾斜杠 |
-| 16 | **`#32770` 注入误把「选择文件夹 (FOS_PICKFOLDERS)」直接提交关闭** | 校验 `DUIViewWndClassName`/`SHELLDLL_DefView` + `ComboBoxEx32(1148)` 同时显式排除 `IDOK` 含「文件夹/Folder」的文件夹选择器；恢复文件名时拒绝 `"."`/`".."`/通配符/多选列表 |
+| 16 | **默认 `MaxDepth = 12` 误拦截 14 级深层 Java/C# 项目目录** | `PathFilter.MaxDepth` 放宽至 `24`，防止深层合法项目路径被静默丢弃 |
 | 17 | **`wt.exe` 命令行 `;` 分隔符导致含分号目录打不开或命令注入** | 传给 `wt.exe -d` 的路径必须将 `;` 转义为 `\;` |
 | 18 | **休眠态 48px↔720px 缩扩非原子导致闪跳或与滚动条抖动** | 使用 Win32 `SetWindowPos` 单次原子变更坐标与尺寸；严格对齐安全唤醒带（避开滚动条拖动与 86px 顶部关闭区），且拆分 `NeedsFullCanvas` 与 `HasActiveAnimation` 避免切深浅色无故膨大窗口 |
 | 19 | **双轨自启切换/卸载忽略 UAC 取消导致双自启或误删数据** | 任务计划与 `HKCU\Run` 切换必须检查删除结果后再写入；UI 线程绝不同步调 `schtasks.exe`；`uninstall.bat` 必须无 BOM UTF-8 且检查 `%ERRORLEVEL%` |

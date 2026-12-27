@@ -3,6 +3,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Xml.Linq;
 using PathPilot.Core.Commands;
+using PathPilot.Core.Filtering;
 using PathPilot.Core.Models;
 using PathPilot.Overlay;
 using PathPilot.Overlay.FluidWave;
@@ -195,77 +196,18 @@ public sealed class M3IndependentQaTests : IDisposable
     }
 
     // =========================================================================
-    // 2. Windows 文件对话框 (#32770) 原位路径注入（FileDialogInjector + JumpRouter）
+    // 2. 深层目录过滤边界（PathFilter.MaxDepth = 24）
     // =========================================================================
 
     [Fact]
-    public void FileDialogInjector_FormatDirectoryForInjection_NormalizesValidPaths()
+    public void PathFilter_AllowsDeep14SegmentProjectDirectory_AndBlocksExcessiveDepth()
     {
-        Assert.Equal(@"D:\Workspace\PathPilot\", FileDialogInjector.FormatDirectoryForInjection(@"D:\Workspace\PathPilot"));
-        Assert.Equal(@"D:\Workspace\PathPilot\", FileDialogInjector.FormatDirectoryForInjection(@"D:\Workspace\PathPilot\"));
-        Assert.Equal(@"D:\", FileDialogInjector.FormatDirectoryForInjection(@"D:\"));
-        Assert.Equal(@"D:\A\B\", FileDialogInjector.FormatDirectoryForInjection("  D:/A/B  "));
-        Assert.Equal(@"\\Server\Share\Docs\", FileDialogInjector.FormatDirectoryForInjection(@"\\Server\Share\Docs"));
-        Assert.Equal(string.Empty, FileDialogInjector.FormatDirectoryForInjection("   "));
-    }
+        var filter = new PathFilter();
+        var deep14 = @"D:\Workspace\Projects\personalProjects\Pathpilot\src\PathPilot\bin\Debug\net8.0-windows\runtimes\browser-wasm\nativeassets\net8.0";
+        Assert.False(filter.ShouldExclude(deep14));
 
-    [Fact]
-    public void FileDialogInjector_ShouldRestoreOriginalFileName_ProtectsSaveAsDefaultNameAndSkipsPaths()
-    {
-        Assert.True(FileDialogInjector.ShouldRestoreOriginalFileName("report.docx", @"D:\Work\"));
-        Assert.True(FileDialogInjector.ShouldRestoreOriginalFileName("未命名文档.pdf", @"D:\Work\"));
-        Assert.False(FileDialogInjector.ShouldRestoreOriginalFileName(null, @"D:\Work\"));
-        Assert.False(FileDialogInjector.ShouldRestoreOriginalFileName("   ", @"D:\Work\"));
-        Assert.False(FileDialogInjector.ShouldRestoreOriginalFileName(@"D:\Work\", @"D:\Work\"));
-        Assert.False(FileDialogInjector.ShouldRestoreOriginalFileName(@"C:\Users\me\a.txt", @"D:\Work\"));
-        Assert.False(FileDialogInjector.ShouldRestoreOriginalFileName(@"D:", @"D:\Work\"));
-        Assert.False(FileDialogInjector.ShouldRestoreOriginalFileName(@"sub/file.txt", @"D:\Work\"));
-    }
-
-    [Fact]
-    public async Task FileDialogInjector_InvalidHwndOrMissingDirectory_ReturnsFalseSafely()
-    {
-        var injector = new FileDialogInjector();
-        var existingDir = CreateSubDir("RealTargetDir");
-        var missingDir = Path.Combine(_sandboxRoot, "DoesNotExist");
-
-        Assert.False(injector.IsSupportedFileDialog(IntPtr.Zero));
-        Assert.False(injector.IsSupportedFileDialog(new IntPtr(0x12345678)));
-        Assert.False(await injector.TryInjectAsync(IntPtr.Zero, existingDir));
-        Assert.False(await injector.TryInjectAsync(new IntPtr(0x12345678), existingDir));
-        Assert.False(await injector.TryInjectAsync(new IntPtr(0x12345678), missingDir));
-    }
-
-    /// <summary>
-    /// [BugRepro - P2] FileDialogInjector.FormatDirectoryForInjection：
-    /// 1) 传入 null 会抛出 NullReferenceException；
-    /// 2) 多余尾随反斜杠（如 D:\Work\Proj\\）未被规范化为单个尾随反斜杠。
-    /// </summary>
-    [Fact]
-    public void BugRepro_FileDialogInjector_FormatDirectoryForInjection_NullAndMultipleTrailingSlashes()
-    {
-        Assert.Equal(string.Empty, FileDialogInjector.FormatDirectoryForInjection(null!));
-        Assert.Equal(@"D:\Work\Proj\", FileDialogInjector.FormatDirectoryForInjection(@"D:\Work\Proj\\"));
-        Assert.Equal(@"D:\", FileDialogInjector.FormatDirectoryForInjection(@"D:\\"));
-    }
-
-    /// <summary>
-    /// [BugRepro - P1] FileDialogInjector.ShouldRestoreOriginalFileName：
-    /// 在打开/保存对话框中，以下非普通文件名文本绝不应在切目录后强行回填到文件名框：
-    /// - 相对导航符 "." / ".."（回填 ".." 后用户按回车会立刻退回上级目录，抵消跳转！）
-    /// - 旧目录的多选文件列表 "\"a.txt\" \"b.txt\""（切到新目录后属于旧目录无效残留）
-    /// - 通配符过滤器 "*.png" / "*.cs;*.xaml"
-    /// - injectedTarget 为 null 时不应抛出 NullReferenceException
-    /// </summary>
-    [Fact]
-    public void BugRepro_FileDialogInjector_ShouldRestoreOriginalFileName_RejectsDotNavigationMultiFileAndWildcards()
-    {
-        Assert.False(FileDialogInjector.ShouldRestoreOriginalFileName("..", @"D:\Target\"));
-        Assert.False(FileDialogInjector.ShouldRestoreOriginalFileName(".", @"D:\Target\"));
-        Assert.False(FileDialogInjector.ShouldRestoreOriginalFileName("\"a.txt\" \"b.txt\"", @"D:\Target\"));
-        Assert.False(FileDialogInjector.ShouldRestoreOriginalFileName("*.png", @"D:\Target\"));
-        Assert.False(FileDialogInjector.ShouldRestoreOriginalFileName("*.cs;*.xaml", @"D:\Target\"));
-        Assert.True(FileDialogInjector.ShouldRestoreOriginalFileName("report.docx", null!));
+        var absurdDepth = @"D:\" + string.Join(@"\", Enumerable.Range(1, 26).Select(i => $"d{i}"));
+        Assert.True(filter.ShouldExclude(absurdDepth));
     }
 
     // =========================================================================

@@ -325,17 +325,14 @@ public partial class App : System.Windows.Application
     private async void OnPathJumpRequested(string path)
     {
         if (_jumpRouter == null) return;
-        // 立刻捕获当前前台窗口句柄，确保 #32770 文件对话框原位注入在后台线程上拿到准确目标
-        var fgHwnd = NativeMethods.GetForegroundWindow();
-        var result = await _jumpRouter.JumpToAsync(path, fgHwnd);
+        var result = await _jumpRouter.JumpToAsync(path);
         if (!result.Succeeded)
         {
             // 若点击时发现该目录刚刚被删/移走，立即触发一次后台同步把死路径清干净
             TriggerBackgroundExistenceSync(force: true);
             await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(result.Message));
         }
-        else if (result.Message.StartsWith("已激活窗口", StringComparison.Ordinal) ||
-                 result.Message.StartsWith("对话框已切至", StringComparison.Ordinal))
+        else if (result.Message.StartsWith("已激活窗口", StringComparison.Ordinal))
         {
             await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(result.Message));
         }

@@ -36,7 +36,7 @@ public sealed class PathFilter
         "appdata"
     };
 
-    public int MaxDepth { get; set; } = 12;
+    public int MaxDepth { get; set; } = 24;
 
     public bool ShouldExclude(string rawPath)
     {
