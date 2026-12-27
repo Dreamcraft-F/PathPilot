@@ -1,7 +1,10 @@
+using PathPilot.Core.Commands;
 using PathPilot.Core.Models;
 using SkiaSharp;
 
 namespace PathPilot.Overlay;
+
+public sealed record WaveConfirmResult(string Path, WaveShellCommand? ShellCommand);
 
 public enum DockEdge
 {
@@ -62,6 +65,7 @@ public interface IOverlayRenderer : IDisposable
     void BackspaceSearch();
     void ClearSearch();
     string? ConfirmSearchSelection();
+    WaveConfirmResult? ConfirmSelectionWithCommand();
 
     /// <summary>
     /// 选择性鼠标穿透判定：返回 true 时由 Overlay 接管鼠标，false 时返回 HTTRANSPARENT 穿透给底层软件。

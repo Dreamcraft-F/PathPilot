@@ -2,9 +2,11 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using PathPilot.Core.Clustering;
+using PathPilot.Core.Commands;
 using PathPilot.Core.Deletion;
 using PathPilot.Core.Dwell;
 using PathPilot.Core.Filtering;
@@ -20,6 +22,12 @@ namespace PathPilot;
 
 public partial class App : System.Windows.Application
 {
+    static App()
+    {
+        // 在 WPF Application 静态初始化最早期即锁定纯软件合成，彻底阻止加载 Direct3D 9 / Intel 显卡驱动 DLL
+        System.Windows.Media.RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+    }
+
     private const string MutexName = @"Local\PathPilot_v2_SingleInstance_Mutex";
 
     private Mutex? _singleInstanceMutex;
@@ -57,6 +65,10 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // 关键内存优化：SkiaSharp SKElement 本身已走高速 CPU 光栅化，强制 WPF 纯软件合成可彻底阻止加载
+        // 140MB+ 的 Direct3D 9 / Intel 显卡驱动与着色器编译器 DLL，并消除 D3D9 渲染目标显存/内存增长！
+        System.Windows.Media.RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+
         base.OnStartup(e);
 
         DispatcherUnhandledException += (_, exArgs) =>
@@ -122,7 +134,7 @@ public partial class App : System.Windows.Application
             DefaultDropAction = _settings.FileDropAction
         };
         _overlayWindow.PathJumpRequested += OnPathJumpRequested;
-        _overlayWindow.PathTerminalRequested += OnPathTerminalRequested;
+        _overlayWindow.ShellCommandRequested += OnShellCommandRequested;
         _overlayWindow.FavoriteToggleRequested += OnFavoriteToggleRequested;
         _overlayWindow.PathCopyRequested += OnPathCopyRequested;
         _overlayWindow.PathDeleteRequested += OnPathDeleteRequested;
@@ -277,7 +289,8 @@ public partial class App : System.Windows.Application
     private void RebuildWaveFromCache(string query)
     {
         if (_renderer == null) return;
-        var nodes = _clusterer.BuildNodes(_cachedValidRecords, query, _cachedMissingFavorites);
+        var filterQuery = WaveCommandParser.Parse(query).FilterQuery;
+        var nodes = _clusterer.BuildNodes(_cachedValidRecords, filterQuery, _cachedMissingFavorites);
         _renderer.SetNodes(nodes);
     }
 
@@ -328,10 +341,10 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private async void OnPathTerminalRequested(string path)
+    private async void OnShellCommandRequested(string path, WaveShellCommand command)
     {
-        var result = await _terminalLauncher.OpenInTerminalAsync(path);
-        if (!result.Succeeded)
+        var result = await _terminalLauncher.OpenShellAsync(path, command);
+        if (!result.Succeeded && result.Message.StartsWith("目录不存在", StringComparison.Ordinal))
         {
             TriggerBackgroundExistenceSync(force: true);
         }

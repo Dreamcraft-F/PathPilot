@@ -1,4 +1,5 @@
 using System.IO;
+using PathPilot.Core.Commands;
 using PathPilot.Core.Deletion;
 using PathPilot.Core.Models;
 using PathPilot.Platform;
@@ -114,6 +115,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     private string? _activeKey;
     private float _branchOpenAnim;
     private HitRect? _hoveredHit;
+    private string? _commandAnchorPath;
     private string _whisperText = string.Empty;
     private float _whisperAlpha;
 
@@ -371,6 +373,11 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
     public void AppendSearchChar(char ch)
     {
+        // 在开始盲打的第一字符瞬间锁存当前悬停目录（含主节点/支脉/面包屑），供直接输入 pwsh / cmd! 时精准落点
+        if (string.IsNullOrEmpty(SearchQuery))
+        {
+            _commandAnchorPath = ResolveCopyTarget();
+        }
         SearchQuery += ch;
         _activeKey = null;
         _branchOpenAnim = 0f;
@@ -380,11 +387,13 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     public void BackspaceSearch()
     {
         if (SearchQuery.Length > 0) SearchQuery = SearchQuery[..^1];
+        if (string.IsNullOrEmpty(SearchQuery)) _commandAnchorPath = null;
     }
 
     public void ClearSearch()
     {
         SearchQuery = string.Empty;
+        _commandAnchorPath = null;
         _activeKey = null;
         _branchOpenAnim = 0f;
         _expandSpring.Target = 0f;
@@ -393,8 +402,19 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
     public string? ConfirmSearchSelection()
     {
+        return ConfirmSelectionWithCommand()?.Path;
+    }
+
+    public WaveConfirmResult? ConfirmSelectionWithCommand()
+    {
+        var parsed = WaveCommandParser.Parse(SearchQuery);
         string? path = null;
-        if (_hoveredHit != null && !string.IsNullOrWhiteSpace(_hoveredHit.TargetPath))
+
+        if (parsed.ShellCommand != null && parsed.UseHoveredAnchor && !string.IsNullOrWhiteSpace(_commandAnchorPath))
+        {
+            path = _commandAnchorPath;
+        }
+        else if (_hoveredHit != null && !string.IsNullOrWhiteSpace(_hoveredHit.TargetPath))
         {
             path = _hoveredHit.TargetPath;
         }
@@ -409,14 +429,18 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
         if (string.IsNullOrEmpty(path)) return null;
         TriggerRipple(0.5f, 1.3f);
-        ShowWhisper($"→ {path}");
+        if (parsed.ShellCommand == null)
+        {
+            ShowWhisper($"→ {path}");
+        }
         ClearInteractionAfterJump();
-        return path;
+        return new WaveConfirmResult(path, parsed.ShellCommand);
     }
 
     private void ClearInteractionAfterJump()
     {
         SearchQuery = string.Empty;
+        _commandAnchorPath = null;
         _activeKey = null;
         _branchOpenAnim = 0f;
         _expandSpring.Target = 0f;
@@ -1463,40 +1487,79 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     {
         const string sep = " › ";
         var sepW = MeasureText(_fontCrumb, sep);
-        var displayParts = new string[parts.Length];
-        var widths = new float[parts.Length];
-        for (var i = 0; i < parts.Length; i++)
-        {
-            displayParts[i] = parts[i];
-            widths[i] = MeasureText(_fontCrumb, parts[i]);
-        }
 
-        var extraSepW = sepW * Math.Max(0, parts.Length - 1) + (trailingSep ? sepW : 0f) + (leadingSep ? sepW : 0f);
-        var totalW = widths.Sum() + extraSepW;
-        var maxBarW = Math.Max(140f, width - 108f);
-        if (totalW > maxBarW && parts.Length > 1)
+        // 严格依据对齐锚点计算可用最大宽度：右侧停靠绝不能超过 anchorX - 54f，彻底杜绝深层路径右溢撞上主节点文字！
+        var maxBarW = align switch
         {
-            var availForText = Math.Max(80f, maxBarW - extraSepW - widths[0]);
-            var perSegCap = Math.Max(34f, availForText / (parts.Length - 1));
-            for (var i = 1; i < parts.Length; i++)
-            {
-                if (widths[i] > perSegCap)
-                {
-                    displayParts[i] = EllipsizeText(_fontCrumb, parts[i], perSegCap);
-                    widths[i] = MeasureText(_fontCrumb, displayParts[i]);
-                }
-            }
-            totalW = widths.Sum() + extraSepW;
-        }
-
-        var cursorX = align switch
-        {
-            SKTextAlign.Center => anchorX - totalW * 0.5f,
-            SKTextAlign.Right => anchorX - totalW,
-            _ => anchorX
+            SKTextAlign.Right => Math.Max(96f, anchorX - 54f),
+            SKTextAlign.Left => Math.Max(96f, width - anchorX - 54f),
+            _ => Math.Max(140f, width - 108f)
         };
-        // 至少为最左侧根目录保留 54px 窗口内缓冲余量，确保鼠标点最根盘符 (D:) 时绝不意外划出窗口
-        cursorX = Math.Clamp(cursorX, 54f, Math.Max(54f, width - totalW - 54f));
+
+        // 构造待渲染的段索引（若超深路径即便省略后仍超宽，则将中间段平滑折叠为 "…"，始终保留首段盘符与最靠近目标的末端目录）
+        var visibleIndices = Enumerable.Range(0, parts.Length).ToList();
+        var collapsedMiddle = false;
+
+        string[] displayParts;
+        float[] widths;
+        float totalW;
+
+        void LayoutVisible(bool allowEllipsize)
+        {
+            var itemCount = visibleIndices.Count + (collapsedMiddle ? 1 : 0);
+            displayParts = new string[visibleIndices.Count];
+            widths = new float[visibleIndices.Count];
+            for (var k = 0; k < visibleIndices.Count; k++)
+            {
+                displayParts[k] = parts[visibleIndices[k]];
+                widths[k] = MeasureText(_fontCrumb, displayParts[k]);
+            }
+
+            var extraSepW = sepW * Math.Max(0, itemCount - 1) + (trailingSep ? sepW : 0f) + (leadingSep ? sepW : 0f);
+            var ellW = collapsedMiddle ? MeasureText(_fontCrumb, "…") : 0f;
+            totalW = widths.Sum() + extraSepW + ellW;
+
+            if (allowEllipsize && totalW > maxBarW && visibleIndices.Count > 1)
+            {
+                var availForText = Math.Max(48f, maxBarW - extraSepW - ellW - widths[0]);
+                var perSegCap = Math.Max(32f, availForText / (visibleIndices.Count - 1));
+                for (var k = 1; k < visibleIndices.Count; k++)
+                {
+                    if (widths[k] > perSegCap)
+                    {
+                        displayParts[k] = EllipsizeText(_fontCrumb, parts[visibleIndices[k]], perSegCap);
+                        widths[k] = MeasureText(_fontCrumb, displayParts[k]);
+                    }
+                }
+                totalW = widths.Sum() + extraSepW + ellW;
+            }
+        }
+
+        LayoutVisible(allowEllipsize: false);
+        // 若不省略时已超宽，先逐步折叠中间段（保留盘符 parts[0] 与末端最近祖先），避免把所有目录都截成1个字
+        while (totalW > maxBarW && visibleIndices.Count > 3)
+        {
+            visibleIndices.RemoveAt(1);
+            collapsedMiddle = true;
+            LayoutVisible(allowEllipsize: false);
+        }
+        // 若折叠到只剩 3 段仍超宽，再对非盘符段做柔和文字省略
+        LayoutVisible(allowEllipsize: true);
+
+        float cursorX;
+        if (align == SKTextAlign.Right)
+        {
+            // 严格右贴 anchorX，不再强行向右夹到 54f 挤撞右侧主节点
+            cursorX = Math.Max(18f, anchorX - totalW);
+        }
+        else if (align == SKTextAlign.Left)
+        {
+            cursorX = anchorX;
+        }
+        else
+        {
+            cursorX = Math.Clamp(anchorX - totalW * 0.5f, 54f, Math.Max(54f, width - totalW - 54f));
+        }
 
         if (leadingSep)
         {
@@ -1504,22 +1567,32 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             cursorX += sepW;
         }
 
-        for (var idx = 0; idx < parts.Length; idx++)
+        for (var k = 0; k < visibleIndices.Count; k++)
         {
-            if (idx > 0)
+            if (k > 0)
             {
                 DrawTextAligned(canvas, sep, cursorX, y, _fontCrumb, WithAlphaFactor(pal.Muted, alpha), SKTextAlign.Left);
                 cursorX += sepW;
             }
 
-            var targetPath = PathRecord.JoinSegments(parts, idx + 1);
-            var w = widths[idx];
-            _activeHitRects.Add(new HitRect(cursorX - 2f, y - 11f, w + 4f, 22f, targetPath, parts[idx], "crumb", -1));
+            if (collapsedMiddle && k == 1)
+            {
+                var ellW = MeasureText(_fontCrumb, "…");
+                DrawTextAligned(canvas, "…", cursorX, y, _fontCrumb, WithAlphaFactor(pal.Muted, alpha * 0.8f), SKTextAlign.Left);
+                cursorX += ellW;
+                DrawTextAligned(canvas, sep, cursorX, y, _fontCrumb, WithAlphaFactor(pal.Muted, alpha), SKTextAlign.Left);
+                cursorX += sepW;
+            }
+
+            var origIdx = visibleIndices[k];
+            var targetPath = PathRecord.JoinSegments(parts, origIdx + 1);
+            var w = widths[k];
+            _activeHitRects.Add(new HitRect(cursorX - 2f, y - 11f, w + 4f, 22f, targetPath, parts[origIdx], "crumb", -1));
 
             var isHov = _hoveredHit != null && _hoveredHit.Kind == "crumb" && _hoveredHit.TargetPath == targetPath;
-            var baseCol = isHov ? pal.Accent : (idx == parts.Length - 1 && !isSubtleHeader && !trailingSep && !leadingSep ? pal.Sub : pal.Muted);
+            var baseCol = isHov ? pal.Accent : (origIdx == parts.Length - 1 && !isSubtleHeader && !trailingSep && !leadingSep ? pal.Sub : pal.Muted);
             var color = WithAlphaFactor(baseCol, alpha);
-            DrawTextAligned(canvas, displayParts[idx], cursorX, y, _fontCrumb, color, SKTextAlign.Left);
+            DrawTextAligned(canvas, displayParts[k], cursorX, y, _fontCrumb, color, SKTextAlign.Left);
 
             if (isHov)
             {
@@ -1588,14 +1661,32 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     private void DrawFloatingSearch(SKCanvas canvas, WavePalette pal, float exp, float width, float height)
     {
         var blink = ((int)(_time * 2.4f) % 2 == 0) ? "▏" : string.Empty;
+        var a = Math.Min(1f, exp);
         var x = Dock switch
         {
-            DockEdge.Right => width - 150f,
-            DockEdge.Left => 150f,
+            DockEdge.Right => width - 190f,
+            DockEdge.Left => 190f,
             _ => width * 0.5f
         };
         var y = Dock == DockEdge.Bottom ? height - 132f : 36f;
-        DrawTextAligned(canvas, $"/{SearchQuery}{blink}", x, y, _fontSearch, WithAlphaFactor(pal.Accent, Math.Min(1f, exp)), SKTextAlign.Center);
+
+        DrawTextAligned(canvas, $"/{SearchQuery}{blink}", x, y, _fontSearch, WithAlphaFactor(pal.Accent, a), SKTextAlign.Center);
+
+        var parsed = WaveCommandParser.Parse(SearchQuery);
+        if (parsed.ShellCommand != null)
+        {
+            var target = parsed.UseHoveredAnchor && !string.IsNullOrWhiteSpace(_commandAnchorPath)
+                ? _commandAnchorPath
+                : (_nodes.FirstOrDefault()?.RootPath ?? string.Empty);
+            var targetName = string.IsNullOrEmpty(target)
+                ? string.Empty
+                : (Path.GetFileName(target.TrimEnd('\\', '/')) is { Length: > 0 } n ? n : target);
+            var adminText = parsed.ShellCommand.RunAsAdmin ? "管理员 " : string.Empty;
+            var hint = string.IsNullOrEmpty(targetName)
+                ? $"Enter {adminText}启动 {parsed.ShellCommand.DisplayName}"
+                : $"Enter {adminText}启动 {parsed.ShellCommand.DisplayName} → {targetName}";
+            DrawTextAligned(canvas, hint, x, y + 20f, _fontCrumb, WithAlphaFactor(pal.Favorite, a * 0.95f), SKTextAlign.Center);
+        }
     }
 
     private void DrawWhisper(SKCanvas canvas, WavePalette pal, float width, float height)

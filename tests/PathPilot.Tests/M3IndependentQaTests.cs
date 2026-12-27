@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Xml.Linq;
+using PathPilot.Core.Commands;
 using PathPilot.Core.Models;
 using PathPilot.Overlay;
 using PathPilot.Overlay.FluidWave;
@@ -500,5 +501,102 @@ public sealed class M3IndependentQaTests : IDisposable
             using var surf = SKSurface.Create(new SKImageInfo(w, h));
             renderer.Render(surf.Canvas, w, h);
         }
+    }
+
+    [Fact]
+    public void WaveCommandParser_SupportsAllShellsAdminAndSearchCombo()
+    {
+        var pwsh = WaveCommandParser.Parse("pwsh");
+        Assert.NotNull(pwsh.ShellCommand);
+        Assert.Equal(WaveShellKind.PowerShell7, pwsh.ShellCommand!.Kind);
+        Assert.False(pwsh.ShellCommand.RunAsAdmin);
+        Assert.True(pwsh.UseHoveredAnchor);
+
+        var cmdAdmin = WaveCommandParser.Parse("cmd!");
+        Assert.Equal(WaveShellKind.Cmd, cmdAdmin.ShellCommand!.Kind);
+        Assert.True(cmdAdmin.ShellCommand.RunAsAdmin);
+
+        var psAdmin = WaveCommandParser.Parse("powershell admin");
+        Assert.Equal(WaveShellKind.WindowsPowerShell, psAdmin.ShellCommand!.Kind);
+        Assert.True(psAdmin.ShellCommand.RunAsAdmin);
+
+        var combo = WaveCommandParser.Parse("sjms >wt!");
+        Assert.Equal("sjms", combo.FilterQuery);
+        Assert.Equal(WaveShellKind.WindowsTerminal, combo.ShellCommand!.Kind);
+        Assert.True(combo.ShellCommand.RunAsAdmin);
+        Assert.False(combo.UseHoveredAnchor);
+
+        var explicitHover = WaveCommandParser.Parse(">pwsh admin");
+        Assert.Equal(string.Empty, explicitHover.FilterQuery);
+        Assert.Equal(WaveShellKind.PowerShell7, explicitHover.ShellCommand!.Kind);
+        Assert.True(explicitHover.ShellCommand.RunAsAdmin);
+        Assert.True(explicitHover.UseHoveredAnchor);
+
+        var plain = WaveCommandParser.Parse("notes");
+        Assert.Null(plain.ShellCommand);
+        Assert.Equal("notes", plain.FilterQuery);
+    }
+
+    [Fact]
+    public void TerminalLauncher_BuildShellStartInfo_HandlesAdminAndSpecialPaths()
+    {
+        var pwshAdmin = TerminalLauncher.BuildShellStartInfo(
+            @"D:\Work\Bob's;Dir",
+            new WaveShellCommand(WaveShellKind.PowerShell7, true, "PowerShell 7"));
+        Assert.Equal("pwsh.exe", pwshAdmin.FileName);
+        Assert.Equal("runas", pwshAdmin.Verb);
+        Assert.Contains("Set-Location -LiteralPath 'D:\\Work\\Bob''s;Dir'", pwshAdmin.Arguments);
+
+        var cmdAdmin = TerminalLauncher.BuildShellStartInfo(
+            @"D:\",
+            new WaveShellCommand(WaveShellKind.Cmd, true, "CMD"));
+        Assert.Equal("cmd.exe", cmdAdmin.FileName);
+        Assert.Equal("runas", cmdAdmin.Verb);
+        Assert.Equal("/K cd /d \"D:\\\"", cmdAdmin.Arguments);
+    }
+
+    [Fact]
+    public void Regression_DeepSingleNodeBreadcrumb_NeverOverlapsMainNodeLabel()
+    {
+        // 复现截图中的 10 级超深路径：右侧停靠时面包屑绝不能右溢撞上主节点 net8.0-windows
+        var deepPath = @"D:\Workspace\Projects\personalProjects\Pathpilot\src\PathPilot\bin\Release\net8.0-windows";
+        var parts = PathRecord.SplitSegments(deepPath);
+        var node = new WaveNode
+        {
+            Key = "single:" + PathRecord.Normalize(deepPath),
+            Label = "net8.0-windows",
+            RootPath = deepPath,
+            RootParts = parts,
+            TimeLabel = "刚刚",
+            IsCluster = false,
+            Branches = new List<PathBranch>
+            {
+                new()
+                {
+                    RecordId = "deep1",
+                    FullPath = deepPath,
+                    FullParts = parts,
+                    RelativeParts = new[] { "net8.0-windows" },
+                    TimeLabel = "刚刚"
+                }
+            }
+        };
+
+        const float w = 720f, h = 900f;
+        using var renderer = new FluidWaveRenderer { Dock = DockEdge.Right, IsDarkTheme = false };
+        renderer.SetNodes(new[] { node });
+        using var surf = SKSurface.Create(new SKImageInfo((int)w, (int)h));
+
+        // 唤醒并悬停主节点
+        renderer.UpdatePointer(w - 2f, h * 0.52f, true, false, false);
+        for (var i = 0; i < 35; i++) { renderer.Step(0.02f, w, h); renderer.Render(surf.Canvas, w, h); }
+        renderer.UpdatePointer(w - 75f, h * 0.52f, true, false, false);
+        for (var i = 0; i < 20; i++) { renderer.Step(0.02f, w, h); renderer.Render(surf.Canvas, w, h); }
+
+        // 确认主节点区域（w - 155 .. w - 65）绝不被面包屑覆盖（ResolveCopyTarget 必须是主节点自身而不是 Release）
+        renderer.UpdatePointer(w - 140f, h * 0.52f, true, false, false);
+        renderer.Step(0.016f, w, h);
+        renderer.Render(surf.Canvas, w, h);
+        Assert.Equal(deepPath, renderer.ResolveCopyTarget());
     }
 }

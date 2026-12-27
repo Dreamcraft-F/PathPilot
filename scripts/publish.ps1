@@ -13,11 +13,12 @@ $outDir   = Join-Path $repoRoot "dist\PathPilot"
 
 Write-Host "=== PathPilot v2 绿色便携版构建脚本 ===" -ForegroundColor Cyan
 
-# 若当前有正在运行的 PathPilot，先温和停止并等待文件锁释放
+# 若当前有正在运行的 PathPilot，先温和停止并等待内核释放原生 DLL 映射锁
 $running = Get-Process -Name "PathPilot" -ErrorAction SilentlyContinue
 if ($running) {
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
     $running | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 400
 }
 
 if (Test-Path $outDir) {

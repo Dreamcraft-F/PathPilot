@@ -174,7 +174,8 @@ public sealed class FileDialogInjector
     private static DialogControls InspectDialogControls(IntPtr dialogHwnd)
     {
         var hasShellView = false;
-        var fileNameEdit = IntPtr.Zero;
+        var primaryEdit = IntPtr.Zero;
+        var floatSinkEdit = IntPtr.Zero;
         var fallbackEdit = IntPtr.Zero;
         var okButton = NativeMethods.GetDlgItem(dialogHwnd, NativeMethods.IDOK);
 
@@ -198,21 +199,36 @@ public sealed class FileDialogInjector
             {
                 hasShellView = true;
             }
-            else if (cls == "Edit" && fileNameEdit == IntPtr.Zero)
+            else if (cls == "Edit")
             {
+                if (IsInsideAddressOrSearchBand(child, dialogHwnd))
+                    return true;
+
                 var ctrlId = NativeMethods.GetDlgCtrlID(child);
                 var parent = NativeMethods.GetParent(child);
                 var parentCls = parent != IntPtr.Zero ? NativeMethods.GetWindowClassName(parent) : string.Empty;
+                var parentId = parent != IntPtr.Zero ? NativeMethods.GetDlgCtrlID(parent) : 0;
                 var grandParent = parent != IntPtr.Zero ? NativeMethods.GetParent(parent) : IntPtr.Zero;
                 var grandParentCls = grandParent != IntPtr.Zero ? NativeMethods.GetWindowClassName(grandParent) : string.Empty;
                 var grandParentId = grandParent != IntPtr.Zero ? NativeMethods.GetDlgCtrlID(grandParent) : 0;
 
-                // 现代 Win10/11 IFileDialog: ComboBoxEx32(1148) -> ComboBox -> Edit（严格校验 1148 防误命中自定义控件）
-                if ((parentCls == "ComboBox" && grandParentCls == "ComboBoxEx32" && grandParentId == FileNameComboId) ||
-                    ctrlId == FileNameComboId)
+                // 优先级 1：经典或现代 ComboBoxEx32(1148) -> ComboBox -> Edit，或 Edit/ComboBox 自身 ID == 1148
+                if (primaryEdit == IntPtr.Zero &&
+                    (ctrlId == FileNameComboId ||
+                     parentId == FileNameComboId ||
+                     (parentCls == "ComboBox" && grandParentCls == "ComboBoxEx32" && grandParentId == FileNameComboId)))
                 {
-                    fileNameEdit = child;
+                    primaryEdit = child;
                 }
+                // 优先级 2：Win11 现代 IFileDialog（DUIViewWndClassName -> DirectUIHWND -> FloatNotifySink -> ComboBox -> Edit）
+                else if (floatSinkEdit == IntPtr.Zero &&
+                         parentCls == "ComboBox" &&
+                         (grandParentCls == "FloatNotifySink" || grandParentCls == "ComboBoxEx32") &&
+                         NativeMethods.IsWindowVisible(child))
+                {
+                    floatSinkEdit = child;
+                }
+                // 优先级 3：旧式 GetOpenFileName 的直接 Edit(1152)
                 else if (ctrlId == LegacyFileNameEditId && fallbackEdit == IntPtr.Zero)
                 {
                     fallbackEdit = child;
@@ -221,8 +237,26 @@ public sealed class FileDialogInjector
             return true;
         }, IntPtr.Zero);
 
-        var resolvedEdit = fileNameEdit != IntPtr.Zero ? fileNameEdit : fallbackEdit;
+        var resolvedEdit = primaryEdit != IntPtr.Zero
+            ? primaryEdit
+            : (floatSinkEdit != IntPtr.Zero ? floatSinkEdit : fallbackEdit);
         return new DialogControls(hasShellView && resolvedEdit != IntPtr.Zero, resolvedEdit, okButton);
+    }
+
+    private static bool IsInsideAddressOrSearchBand(IntPtr hwnd, IntPtr stopAtDialog)
+    {
+        var cur = NativeMethods.GetParent(hwnd);
+        var depth = 0;
+        while (cur != IntPtr.Zero && cur != stopAtDialog && depth++ < 12)
+        {
+            var cls = NativeMethods.GetWindowClassName(cur);
+            if (cls is "ReBarWindow32" or "Address Band Root" or "TravelBand" or "UniversalSearchBand" or "SearchEditBoxWrapperClass" or "Search Box")
+            {
+                return true;
+            }
+            cur = NativeMethods.GetParent(cur);
+        }
+        return false;
     }
 
     private static string? ReadWindowText(IntPtr hwnd)

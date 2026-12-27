@@ -4,6 +4,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
+using PathPilot.Core.Commands;
 using PathPilot.Core.Deletion;
 using PathPilot.Core.Models;
 using PathPilot.Platform;
@@ -36,7 +37,7 @@ public partial class OverlayWindow : Window
     public FileDropAction DefaultDropAction { get; set; } = FileDropAction.Move;
 
     public event Action<string>? PathJumpRequested;
-    public event Action<string>? PathTerminalRequested;
+    public event Action<string, WaveShellCommand>? ShellCommandRequested;
     public event Action<WaveNode>? FavoriteToggleRequested;
     public event Action<string>? PathCopyRequested;
     public event Action<DeleteResolution>? PathDeleteRequested;
@@ -340,14 +341,10 @@ public partial class OverlayWindow : Window
 
     private void OnMouseLeftDown(object sender, MouseButtonEventArgs e)
     {
-        var altHeld = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_MENU) & 0x8000) != 0;
-        var ctrlHeld = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_CONTROL) & 0x8000) != 0;
-        var isAltOnly = altHeld && !ctrlHeld;
-        var target = _renderer.HandleLeftClick(suppressWhisper: isAltOnly);
+        var target = _renderer.HandleLeftClick();
         if (!string.IsNullOrEmpty(target))
         {
-            if (isAltOnly) PathTerminalRequested?.Invoke(target);
-            else PathJumpRequested?.Invoke(target);
+            PathJumpRequested?.Invoke(target);
         }
     }
 
@@ -484,11 +481,17 @@ public partial class OverlayWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
-            var path = _renderer.ConfirmSearchSelection();
+            var confirmed = _renderer.ConfirmSelectionWithCommand();
             SearchQueryChanged?.Invoke(string.Empty);
-            if (!string.IsNullOrEmpty(path))
+            if (confirmed == null) return;
+
+            if (confirmed.ShellCommand != null)
             {
-                PathJumpRequested?.Invoke(path);
+                ShellCommandRequested?.Invoke(confirmed.Path, confirmed.ShellCommand);
+            }
+            else
+            {
+                PathJumpRequested?.Invoke(confirmed.Path);
             }
         });
     }

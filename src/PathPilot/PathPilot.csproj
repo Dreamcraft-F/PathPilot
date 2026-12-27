@@ -12,6 +12,9 @@
     <RootNamespace>PathPilot</RootNamespace>
     <Version>2.0.0</Version>
     <Authors>Dreamcraft-F</Authors>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>
