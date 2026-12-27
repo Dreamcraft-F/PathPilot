@@ -39,13 +39,17 @@
 | 6 | **子线程调用 Shell COM 未初始化套间导致静默崩溃** | 所有 COM 调用必须在显式标记 `ApartmentState.STA` 的专用线程执行 |
 | 7 | **0.5 秒定时轮询空耗资源 + 路过目录刷屏** | 一律用 `SetWinEventHook` 事件驱动，叠加 `DwellTracker`（停留 >= 1.5s 才入库） |
 | 8 | **配置项“假功能”与 UI 刷新粗暴重置状态** | 配置里不写未实现的参数；数据变更后平滑插值更新节点，绝不瞬间清空重置滚轮位置与展开态 |
-| 9 | **无单实例锁 + 数据写死在 exe 同级目录** | 启动即申请命名 `Mutex`（防双实例写库冲突）；所有数据/日志统一放 `%LOCALAPPDATA%\PathPilot\`，程序升级零冲突 |
+| 9 | **无单实例锁 + 路径混乱** | 启动即申请命名 `Mutex`（仅持有锁时 `ReleaseMutex`）；绿色便携模式统一将 `pathpilot.db` / `settings.json` / `crash.log` 存放在 `<exe目录>\data\`，仅只读目录时安全回退 `%LOCALAPPDATA%\PathPilot\` |
 | 10 | **全屏游戏/视频时置顶层干扰** | 检测到全屏独占/全屏应用时自动静默降帧并禁用边缘触发 |
 | 11 | **后台清理死路径误用前缀删，连带抹除收藏子目录** | 后台存在性巡检仅对非收藏死路径执行精确 ID 软删（`SoftDeleteByIds`）；单终点 `Delete` 必须走 `SoftDeleteExact`，仅聚合根/支脉段走前缀级联软删 |
 | 12 | **`WS_EX_NOACTIVATE` 窗口在 `WH_KEYBOARD_LL` 调 `GetKeyState` 拿过期按键态** | 低级键盘钩子内必须用 `GetAsyncKeyState` 读取实时物理修饰键，并用 `wFlags = 4` 调 `ToUnicode`；光波展开态按 `Delete` 必须始终拦截不漏穿到底层资源管理器/IDE |
 | 13 | **拖放文件落点与预览提示不一致、空白处松手乱兜底、拖回原目录误改名 `(1)`** | `HandleFileDrop` 严格遵循所见即所得（悬停支脉/面包屑取该段，悬停主节点取 `RootPath`，空白区返回 `null` 取消）；`FileArchiveService` 在 Move 模式下先判父目录一致则原地跳过，再避让文件/目录同名碰撞 |
 | 14 | **祖先自吸收丢失父目录 `RecordId` 导致无法取消收藏（僵尸收藏）** | `WaveNode` 必须通过 `SubsumedRecordIds` / `GetAllRecordIds()` 完整携带被吸收祖先 ID，绝不篡改子分支的 `IsFavorite` / `LastVisitUtc` |
 | 15 | **UNC 路径切分丢失前导 `\\` 变僵尸节点** | `PathRecord.SplitSegments` 对 UNC 路径在 `parts[0]` 保留前导 `\\`（如 `\\nas`），`Normalize`/`CleanDisplay` 折叠内部多余反斜杠并保留盘符根尾斜杠 |
+| 16 | **`#32770` 注入误把「选择文件夹 (FOS_PICKFOLDERS)」直接提交关闭** | 校验 `DUIViewWndClassName`/`SHELLDLL_DefView` + `ComboBoxEx32(1148)` 同时显式排除 `IDOK` 含「文件夹/Folder」的文件夹选择器；恢复文件名时拒绝 `"."`/`".."`/通配符/多选列表 |
+| 17 | **`wt.exe` 命令行 `;` 分隔符导致含分号目录打不开或命令注入** | 传给 `wt.exe -d` 的路径必须将 `;` 转义为 `\;` |
+| 18 | **休眠态 48px↔720px 缩扩非原子导致闪跳或与滚动条抖动** | 使用 Win32 `SetWindowPos` 单次原子变更坐标与尺寸；严格对齐安全唤醒带（避开滚动条拖动与 86px 顶部关闭区），且拆分 `NeedsFullCanvas` 与 `HasActiveAnimation` 避免切深浅色无故膨大窗口 |
+| 19 | **双轨自启切换/卸载忽略 UAC 取消导致双自启或误删数据** | 任务计划与 `HKCU\Run` 切换必须检查删除结果后再写入；UI 线程绝不同步调 `schtasks.exe`；`uninstall.bat` 必须无 BOM UTF-8 且检查 `%ERRORLEVEL%` |
 
 ---
 

@@ -23,7 +23,7 @@ public sealed class AppSettings
 }
 
 /// <summary>
-/// 轻量 JSON 用户设置持久化（位于 %LOCALAPPDATA%\PathPilot\settings.json）。
+/// 轻量 JSON 用户设置持久化（绿色便携默认位于 &lt;exe目录&gt;\data\settings.json）。
 /// </summary>
 public sealed class SettingsStore
 {
@@ -37,18 +37,9 @@ public sealed class SettingsStore
 
     public SettingsStore(string? filePath = null)
     {
-        if (string.IsNullOrWhiteSpace(filePath))
-        {
-            var dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PathPilot");
-            Directory.CreateDirectory(dir);
-            FilePath = Path.Combine(dir, "settings.json");
-        }
-        else
-        {
-            FilePath = filePath;
-        }
+        FilePath = string.IsNullOrWhiteSpace(filePath)
+            ? AppDataPaths.SettingsPath
+            : filePath;
     }
 
     public AppSettings Load()

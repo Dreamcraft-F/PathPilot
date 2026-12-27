@@ -6,7 +6,7 @@ using PathPilot.Core.Validation;
 namespace PathPilot.Storage;
 
 /// <summary>
-/// SQLite WAL 持久化仓库（默认位于 %LOCALAPPDATA%\PathPilot\pathpilot.db）。
+/// SQLite WAL 持久化仓库（绿色便携默认位于 &lt;exe目录&gt;\data\pathpilot.db）。
 /// 彻底规避 v1 的三大数据坑：
 /// 1. UPSERT 自动重置 is_deleted = 0（软删除记录再次访问可正常复活）；
 /// 2. 前缀删除显式拼接反斜杠并转义 LIKE 通配符（绝不误杀兄弟目录）；
@@ -24,11 +24,9 @@ public sealed class PathRepository : IDisposable
     {
         if (string.IsNullOrWhiteSpace(databasePath))
         {
-            var dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PathPilot");
-            Directory.CreateDirectory(dir);
-            DatabasePath = Path.Combine(dir, "pathpilot.db");
+            DatabasePath = AppDataPaths.DatabasePath;
+            var dir = Path.GetDirectoryName(DatabasePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         }
         else
         {

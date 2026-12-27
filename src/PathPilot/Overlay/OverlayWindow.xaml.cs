@@ -16,6 +16,7 @@ public partial class OverlayWindow : Window
 {
     private const double RightDockBandWidth = 720;
     private const double BottomDockBandHeight = 340;
+    private const double DormantSlimBand = 48;
 
     private readonly IOverlayRenderer _renderer;
     private readonly BackdropLuminanceSampler _backdropSampler = new();
@@ -23,6 +24,8 @@ public partial class OverlayWindow : Window
     private double _lastSeconds;
     private double _lastIdlePaintSeconds;
     private double _lastBackdropSampleSeconds = -10;
+    private double _dormantIdleSeconds;
+    private bool _isSlimDormant;
     private bool _isDraggingFile;
     private bool _wasExpanded;
     private IntPtr _hwnd = IntPtr.Zero;
@@ -33,6 +36,7 @@ public partial class OverlayWindow : Window
     public FileDropAction DefaultDropAction { get; set; } = FileDropAction.Move;
 
     public event Action<string>? PathJumpRequested;
+    public event Action<string>? PathTerminalRequested;
     public event Action<WaveNode>? FavoriteToggleRequested;
     public event Action<string>? PathCopyRequested;
     public event Action<DeleteResolution>? PathDeleteRequested;
@@ -60,31 +64,55 @@ public partial class OverlayWindow : Window
         Drop += OnFilesDrop;
     }
 
-    public void ApplyDockGeometry()
+    public void ApplyDockGeometry() => ApplyDockGeometry(slim: false);
+
+    private void ApplyDockGeometry(bool slim)
     {
+        _isSlimDormant = slim;
         var work = SystemParameters.WorkArea;
+        double targetLeft, targetTop, targetWidth, targetHeight;
         if (_renderer.Dock == DockEdge.Right)
         {
-            Width = Math.Min(RightDockBandWidth, work.Width * 0.55);
-            Height = work.Height;
-            Left = work.Right - Width;
-            Top = work.Top;
+            targetWidth = slim ? DormantSlimBand : Math.Min(RightDockBandWidth, work.Width * 0.55);
+            targetHeight = work.Height;
+            targetLeft = work.Right - targetWidth;
+            targetTop = work.Top;
         }
         else if (_renderer.Dock == DockEdge.Left)
         {
-            Width = Math.Min(RightDockBandWidth, work.Width * 0.55);
-            Height = work.Height;
-            Left = work.Left;
-            Top = work.Top;
+            targetWidth = slim ? DormantSlimBand : Math.Min(RightDockBandWidth, work.Width * 0.55);
+            targetHeight = work.Height;
+            targetLeft = work.Left;
+            targetTop = work.Top;
         }
         else
         {
-            Width = work.Width;
-            Height = Math.Min(BottomDockBandHeight, work.Height * 0.45);
-            Left = work.Left;
-            Top = work.Bottom - Height;
+            targetWidth = work.Width;
+            targetHeight = slim ? DormantSlimBand : Math.Min(BottomDockBandHeight, work.Height * 0.45);
+            targetLeft = work.Left;
+            targetTop = work.Bottom - targetHeight;
         }
-        _lastBackdropSampleSeconds = -10;
+
+        // 若窗口句柄已就绪，使用 Win32 SetWindowPos 单次原子更新位置与尺寸，彻底消除缩放瞬间的视觉闪跳与跨屏溢出
+        if (_hwnd != IntPtr.Zero)
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var pxX = (int)Math.Round(targetLeft * dpi.DpiScaleX);
+            var pxY = (int)Math.Round(targetTop * dpi.DpiScaleY);
+            var pxW = Math.Max(1, (int)Math.Round(targetWidth * dpi.DpiScaleX));
+            var pxH = Math.Max(1, (int)Math.Round(targetHeight * dpi.DpiScaleY));
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                IntPtr.Zero,
+                pxX, pxY, pxW, pxH,
+                NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+        }
+
+        Left = targetLeft;
+        Top = targetTop;
+        Width = targetWidth;
+        Height = targetHeight;
+        if (!slim) _lastBackdropSampleSeconds = -10;
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -124,7 +152,7 @@ public partial class OverlayWindow : Window
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
-        Dispatcher.BeginInvoke(ApplyDockGeometry);
+        Dispatcher.BeginInvoke(() => ApplyDockGeometry());
     }
 
     private void OnClosed(object? sender, EventArgs e)
@@ -188,8 +216,58 @@ public partial class OverlayWindow : Window
             _renderer.SetDragDropVerb(effectiveAction == FileDropAction.Copy ? "复制" : "移动");
         }
         var pointerInteractive = false;
+        var hasCursor = NativeMethods.GetCursorPos(out var pt);
 
-        if (NativeMethods.GetCursorPos(out var pt) && ActualWidth > 1 && ActualHeight > 1)
+        // 休眠态动态瘦身（48px 极细光波带，Skia 离屏显存与内存骤降 93%+）：
+        // 严格对齐渲染器的安全唤醒带（避开右上角关闭按钮 86px、底部 54px、浏览器滚动条拖动中），绝不误触发 48↔720 抖动
+        var nearWakeEdge = false;
+        if (hasCursor && (!leftButtonDown || effectiveDragging) && ActualWidth > 1 && ActualHeight > 1)
+        {
+            try
+            {
+                var probe = PointFromScreen(new System.Windows.Point(pt.X, pt.Y));
+                var edgeBand = effectiveDragging ? 26.0 : 8.0;
+                nearWakeEdge = _renderer.Dock switch
+                {
+                    DockEdge.Right => probe.X >= ActualWidth - edgeBand && probe.X <= ActualWidth + 3 &&
+                                      probe.Y >= 86.0 && probe.Y <= ActualHeight - 54.0,
+                    DockEdge.Left => probe.X <= edgeBand && probe.X >= -3 &&
+                                     probe.Y >= 86.0 && probe.Y <= ActualHeight - 54.0,
+                    _ => probe.Y >= ActualHeight - edgeBand && probe.Y <= ActualHeight + 3 &&
+                         probe.X >= ActualWidth * 0.10 && probe.X <= ActualWidth * 0.90
+                };
+            }
+            catch { }
+        }
+
+        // 仅在真正需要全幅画布时扩容（切窗口深/浅色过渡不膨大 48px 休眠带）
+        var needsFullCanvas =
+            effectiveDragging ||
+            nearWakeEdge ||
+            _renderer.IsExpanded ||
+            _renderer.IsCursorInWaveArea ||
+            _renderer.NeedsFullCanvas;
+
+        if (needsFullCanvas)
+        {
+            _dormantIdleSeconds = 0;
+            if (_isSlimDormant)
+            {
+                ApplyDockGeometry(slim: false);
+                UpdateLayout();
+            }
+        }
+        else
+        {
+            _dormantIdleSeconds += dt;
+            if (!_isSlimDormant && _dormantIdleSeconds >= 0.45)
+            {
+                ApplyDockGeometry(slim: true);
+                UpdateLayout();
+            }
+        }
+
+        if (hasCursor && ActualWidth > 1 && ActualHeight > 1)
         {
             try
             {
@@ -262,10 +340,14 @@ public partial class OverlayWindow : Window
 
     private void OnMouseLeftDown(object sender, MouseButtonEventArgs e)
     {
-        var target = _renderer.HandleLeftClick();
+        var altHeld = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_MENU) & 0x8000) != 0;
+        var ctrlHeld = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_CONTROL) & 0x8000) != 0;
+        var isAltOnly = altHeld && !ctrlHeld;
+        var target = _renderer.HandleLeftClick(suppressWhisper: isAltOnly);
         if (!string.IsNullOrEmpty(target))
         {
-            PathJumpRequested?.Invoke(target);
+            if (isAltOnly) PathTerminalRequested?.Invoke(target);
+            else PathJumpRequested?.Invoke(target);
         }
     }
 

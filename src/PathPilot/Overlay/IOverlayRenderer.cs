@@ -43,6 +43,7 @@ public interface IOverlayRenderer : IDisposable
     bool IsCursorInWaveArea { get; }
     bool WantsPointerCursor { get; }
     bool IsHoveringMissingNode { get; }
+    bool NeedsFullCanvas { get; }
     bool HasActiveAnimation { get; }
 
     void SetNodes(IReadOnlyList<WaveNode> nodes);
@@ -50,7 +51,7 @@ public interface IOverlayRenderer : IDisposable
     void SetDragDropVerb(string verb);
     void UpdatePointer(float x, float y, bool insideWindow, bool draggingFile, bool mouseButtonDown);
     void HandleWheel(int delta);
-    string? HandleLeftClick();
+    string? HandleLeftClick(bool suppressWhisper = false);
     WaveNode? HandleRightClick();
     string? ResolveCopyTarget();
     Core.Deletion.DeleteResolution ResolveDeleteTarget();

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Windows;
@@ -36,6 +37,8 @@ public partial class App : System.Windows.Application
     private readonly PathExistenceChecker _existenceChecker = new();
     private readonly FileArchiveService _archiveService = new();
     private readonly LocalLcaClusterer _clusterer = new();
+    private readonly TerminalLauncher _terminalLauncher = new();
+    private readonly StartupManager _startupManager = new();
 
     private FluidWaveRenderer? _renderer;
     private OverlayWindow? _overlayWindow;
@@ -49,6 +52,8 @@ public partial class App : System.Windows.Application
     private int _existenceCheckRunning;
     private int _existenceRerunRequested;
     private long _syncGeneration;
+    private volatile AutostartStatus _cachedAutostartStatus = new(AutostartMode.None, null);
+    private volatile bool _isUninstalling;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -63,6 +68,13 @@ public partial class App : System.Windows.Application
             if (exArgs.ExceptionObject is Exception ex) LogCrash("UnhandledException", ex);
         };
 
+        // 支持命令行静默卸载：PathPilot.exe --uninstall（仅清自启）/ --uninstall-all（清自启 + 本地 data 目录）
+        if (TryHandleCliUninstall(e.Args))
+        {
+            Shutdown();
+            return;
+        }
+
         _singleInstanceMutex = new Mutex(true, MutexName, out var createdNew);
         _ownsMutex = createdNew;
         if (!createdNew)
@@ -71,7 +83,10 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        // 1. 加载持久化配置与 SQLite 数据库 (%LOCALAPPDATA%\PathPilot\)
+        // 启动时静默自愈注册表自启路径（移动程序目录或覆盖升级后绝不留下失效自启项）
+        _startupManager.HealRegistryPathIfNeeded(AppDataPaths.GetExecutablePath());
+
+        // 1. 加载持久化配置与 SQLite 数据库（绿色便携 <exe目录>\data\）
         _settingsStore = new SettingsStore();
         _settings = _settingsStore.Load();
 
@@ -107,6 +122,7 @@ public partial class App : System.Windows.Application
             DefaultDropAction = _settings.FileDropAction
         };
         _overlayWindow.PathJumpRequested += OnPathJumpRequested;
+        _overlayWindow.PathTerminalRequested += OnPathTerminalRequested;
         _overlayWindow.FavoriteToggleRequested += OnFavoriteToggleRequested;
         _overlayWindow.PathCopyRequested += OnPathCopyRequested;
         _overlayWindow.PathDeleteRequested += OnPathDeleteRequested;
@@ -114,9 +130,9 @@ public partial class App : System.Windows.Application
         _overlayWindow.SearchQueryChanged += RebuildWaveFromCache;
         _overlayWindow.WaveExpanded += () => TriggerBackgroundExistenceSync(force: false);
 
-        // 4. 首次空库时无感导入当前已打开的真实资源管理器标签页，并立刻启动后台存在性校验
-        InitializeRecordsIfEmptyAsync();
-        TriggerBackgroundExistenceSync(force: true);
+        // 4. 先立刻展示已落库记录抢跑首帧，后台延迟执行路径存在性校验与首次空库导入，最大化冷启动速度
+        _cachedValidRecords = _repository.GetActiveRecords(300);
+        RebuildWaveFromCache(string.Empty);
 
         // 每 30 秒后台温和巡检一次本地固定盘路径是否被移走/改名/删除
         _existenceTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
@@ -145,6 +161,18 @@ public partial class App : System.Windows.Application
         _overlayWindow.Show();
         _explorerMonitor.Start();
         _renderer.TriggerRipple(0.5f, 1.0f);
+
+        // 延迟 900ms 在后台启动首次空库扫描、存在性校验与异步自启状态读取，不抢占开机首帧
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(900);
+            _cachedAutostartStatus = _startupManager.GetStatus();
+            await Dispatcher.InvokeAsync(() =>
+            {
+                InitializeRecordsIfEmptyAsync();
+                TriggerBackgroundExistenceSync(force: true);
+            });
+        });
     }
 
     private async void InitializeRecordsIfEmptyAsync()
@@ -284,17 +312,30 @@ public partial class App : System.Windows.Application
     private async void OnPathJumpRequested(string path)
     {
         if (_jumpRouter == null) return;
-        var result = await _jumpRouter.JumpToAsync(path);
+        // 立刻捕获当前前台窗口句柄，确保 #32770 文件对话框原位注入在后台线程上拿到准确目标
+        var fgHwnd = NativeMethods.GetForegroundWindow();
+        var result = await _jumpRouter.JumpToAsync(path, fgHwnd);
         if (!result.Succeeded)
         {
             // 若点击时发现该目录刚刚被删/移走，立即触发一次后台同步把死路径清干净
             TriggerBackgroundExistenceSync(force: true);
             await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(result.Message));
         }
-        else if (result.Message.StartsWith("已激活窗口", StringComparison.Ordinal))
+        else if (result.Message.StartsWith("已激活窗口", StringComparison.Ordinal) ||
+                 result.Message.StartsWith("对话框已切至", StringComparison.Ordinal))
         {
             await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(result.Message));
         }
+    }
+
+    private async void OnPathTerminalRequested(string path)
+    {
+        var result = await _terminalLauncher.OpenInTerminalAsync(path);
+        if (!result.Succeeded)
+        {
+            TriggerBackgroundExistenceSync(force: true);
+        }
+        await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(result.Message));
     }
 
     private void OnPathCopyRequested(string path)
@@ -406,10 +447,20 @@ public partial class App : System.Windows.Application
 
         var privacyItem = new WinForms.ToolStripMenuItem("隐私模式（暂停无感记录）", null, (_, _) => TogglePrivacyMode());
 
-        var dataMenu = new WinForms.ToolStripMenuItem("历史记录管理");
+        var autostartMenu = new WinForms.ToolStripMenuItem("开机自动启动");
+        var autostartFast = new WinForms.ToolStripMenuItem("极速抢跑自启（零延迟，需一次 UAC）", null, (_, _) => ToggleAutostart(fastMode: true));
+        var autostartReg = new WinForms.ToolStripMenuItem("普通注册表自启（免管理员）", null, (_, _) => ToggleAutostart(fastMode: false));
+        var autostartOff = new WinForms.ToolStripMenuItem("关闭开机自启", null, (_, _) => DisableAutostart());
+        autostartMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { autostartFast, autostartReg, autostartOff });
+
+        var dataMenu = new WinForms.ToolStripMenuItem("历史与数据管理");
         dataMenu.DropDownItems.Add("立即导入当前打开的文件夹", null, async (_, _) => await ImportOpenExplorerNowAsync());
+        dataMenu.DropDownItems.Add("打开便携数据目录 (data)", null, (_, _) => OpenPortableDataDirectory());
         dataMenu.DropDownItems.Add("清理已不存在的失效路径", null, (_, _) => PruneMissingPaths());
         dataMenu.DropDownItems.Add("清空非收藏历史记录", null, (_, _) => ClearNonFavoriteHistory());
+        dataMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+        dataMenu.DropDownItems.Add("卸载准备：清除自启项并退出（保留 data）", null, (_, _) => RunInAppUninstall(deleteData: false));
+        dataMenu.DropDownItems.Add("彻底清理：清除自启项与 data 并退出", null, (_, _) => RunInAppUninstall(deleteData: true));
 
         menu.Opening += (_, _) =>
         {
@@ -429,6 +480,13 @@ public partial class App : System.Windows.Application
             dropMove.Checked = _settings.FileDropAction == FileDropAction.Move;
             dropCopy.Checked = _settings.FileDropAction == FileDropAction.Copy;
             privacyItem.Checked = _settings.PrivacyMode;
+
+            // 使用后台缓存的自启状态，绝不在 UI 线程 menu.Opening 中同步拉起 schtasks.exe 造成右键卡顿
+            var autoStatus = _cachedAutostartStatus;
+            autostartFast.Checked = autoStatus.Mode == AutostartMode.FastLogonTask;
+            autostartReg.Checked = autoStatus.Mode == AutostartMode.RegistryRun;
+            autostartOff.Checked = autoStatus.Mode == AutostartMode.None;
+            _ = Task.Run(() => _cachedAutostartStatus = _startupManager.GetStatus());
         };
 
         menu.Items.Add(dockMenu);
@@ -437,6 +495,7 @@ public partial class App : System.Windows.Application
         menu.Items.Add(branchMenu);
         menu.Items.Add(dropMenu);
         menu.Items.Add(new WinForms.ToolStripSeparator());
+        menu.Items.Add(autostartMenu);
         menu.Items.Add(privacyItem);
         menu.Items.Add(dataMenu);
         menu.Items.Add(new WinForms.ToolStripSeparator());
@@ -549,6 +608,130 @@ public partial class App : System.Windows.Application
         _renderer?.ShowWhisper($"已清空 {removed} 条非收藏历史");
     }
 
+    private async void ToggleAutostart(bool fastMode)
+    {
+        var exe = AppDataPaths.GetExecutablePath();
+        var res = await Task.Run(() => fastMode
+            ? _startupManager.EnableFastOrFallback(exe)
+            : _startupManager.EnableRegistryAutostart(exe));
+        _cachedAutostartStatus = await Task.Run(() => _startupManager.GetStatus());
+        await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(res.Message));
+    }
+
+    private async void DisableAutostart()
+    {
+        var res = await Task.Run(() => _startupManager.DisableAll(allowUacForTask: true));
+        _cachedAutostartStatus = await Task.Run(() => _startupManager.GetStatus());
+        await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(res.Message));
+    }
+
+    private static void OpenPortableDataDirectory()
+    {
+        try
+        {
+            Directory.CreateDirectory(AppDataPaths.DataDirectory);
+            Process.Start(JumpRouter.BuildLaunchStartInfo(AppDataPaths.DataDirectory));
+        }
+        catch { }
+    }
+
+    private async void RunInAppUninstall(bool deleteData)
+    {
+        var res = await Task.Run(() => _startupManager.DisableAll(allowUacForTask: true));
+        _cachedAutostartStatus = await Task.Run(() => _startupManager.GetStatus());
+        if (!res.Succeeded)
+        {
+            await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(res.Message));
+            return;
+        }
+
+        _isUninstalling = true;
+        _existenceTimer?.Stop();
+        _explorerMonitor?.Dispose();
+        _explorerMonitor = null;
+        _dwellTracker?.Dispose();
+        _dwellTracker = null;
+        _keyboardHook?.Dispose();
+        _keyboardHook = null;
+
+        if (deleteData)
+        {
+            // 等待在途后台存在性巡检退出后再释放数据库并删除 data 目录，杜绝 SQLite 文件锁与 crash.log 复燃
+            await Task.Run(() =>
+            {
+                for (var i = 0; i < 30 && Volatile.Read(ref _existenceCheckRunning) == 1; i++)
+                {
+                    Thread.Sleep(50);
+                }
+            });
+
+            _repository?.Dispose();
+            _repository = null;
+            TryDeleteDirectorySafe(AppDataPaths.DataDirectory);
+        }
+
+        Shutdown();
+    }
+
+    private bool TryHandleCliUninstall(string[] args)
+    {
+        if (args.Length == 0) return false;
+        var deleteAll = args.Any(a => a.Equals("--uninstall-all", StringComparison.OrdinalIgnoreCase));
+        var uninstallOnly = deleteAll || args.Any(a => a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase));
+        if (!uninstallOnly) return false;
+
+        _isUninstalling = true;
+
+        // 1. 先温和关闭其他正在运行的 PathPilot 实例，超时再强制结束，释放托盘图标与数据库锁
+        var currentPid = Environment.ProcessId;
+        foreach (var proc in Process.GetProcessesByName("PathPilot"))
+        {
+            try
+            {
+                if (proc.Id != currentPid)
+                {
+                    try { proc.CloseMainWindow(); } catch { }
+                    if (!proc.WaitForExit(1500))
+                    {
+                        proc.Kill(entireProcessTree: false);
+                        proc.WaitForExit(3000);
+                    }
+                }
+            }
+            catch { }
+            finally { proc.Dispose(); }
+        }
+
+        // 2. 彻底移除所有自启注册表项与极速计划任务；若用户取消 UAC 失败，返回非零退出码且绝不误删数据
+        var res = _startupManager.DisableAll(allowUacForTask: true);
+        if (!res.Succeeded)
+        {
+            Environment.ExitCode = 1;
+            return true;
+        }
+
+        // 3. 若指定 --uninstall-all，直接清理同级 data 目录（不触发探测创建）
+        if (deleteAll)
+        {
+            TryDeleteDirectorySafe(AppDataPaths.GetPortableDataDirectoryWithoutProbe());
+        }
+
+        Environment.ExitCode = 0;
+        return true;
+    }
+
+    private static void TryDeleteDirectorySafe(string dir)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+        catch { }
+    }
+
     private static bool ResolveInitialDarkTheme(ThemePreference pref) => pref switch
     {
         ThemePreference.Dark => true,
@@ -588,14 +771,16 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private static void LogCrash(string kind, Exception ex)
+    private void LogCrash(string kind, Exception ex)
     {
+        if (_isUninstalling) return;
         try
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PathPilot");
-            Directory.CreateDirectory(dir);
+            var crashPath = AppDataPaths.CrashLogPath;
+            var dir = Path.GetDirectoryName(crashPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.AppendAllText(
-                Path.Combine(dir, "crash.log"),
+                crashPath,
                 $"[{DateTimeOffset.Now:O}] {kind}: {ex}{Environment.NewLine}{Environment.NewLine}");
         }
         catch { }

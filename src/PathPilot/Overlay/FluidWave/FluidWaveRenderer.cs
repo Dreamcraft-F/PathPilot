@@ -133,10 +133,15 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     public bool WantsPointerCursor => _hoveredHit != null || _activeKey != null;
     public bool IsHoveringMissingNode =>
         _activeKey != null && _nodes.Any(n => n.Key == _activeKey && n.IsMissing);
-    public bool HasActiveAnimation =>
+    public bool NeedsFullCanvas =>
         _ripples.Count > 0 ||
         _whisperAlpha > 0.01f ||
         _edgeDwellSeconds > 0f ||
+        _expandSpring.Val > 0.01f ||
+        _expandSpring.Target > 0.01f ||
+        !string.IsNullOrEmpty(SearchQuery);
+    public bool HasActiveAnimation =>
+        NeedsFullCanvas ||
         MathF.Abs(_expandSpring.Target - _expandSpring.Val) > 0.008f ||
         MathF.Abs(_expandSpring.Vel) > 0.03f ||
         MathF.Abs(_scrollSpring.Target - _scrollSpring.Val) > 0.008f ||
@@ -247,7 +252,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         _branchOpenAnim = 0f;
     }
 
-    public string? HandleLeftClick()
+    public string? HandleLeftClick(bool suppressWhisper = false)
     {
         var ratio = Dock == DockEdge.Bottom
             ? _mouseX / Math.Max(1f, _lastW)
@@ -257,7 +262,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         {
             var path = _hoveredHit.TargetPath;
             TriggerRipple(ratio, 1.35f);
-            ShowWhisper($"→ {path}");
+            if (!suppressWhisper) ShowWhisper($"→ {path}");
             ClearInteractionAfterJump();
             return path;
         }
@@ -270,7 +275,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                 // 点击聚合主节点本身直接打开该根目录（例如点 Notes 打开 D:\Workspace\Notes），点击左侧支脉则打开具体子目录
                 var path = node.RootPath;
                 TriggerRipple(ratio, 1.35f);
-                ShowWhisper($"→ {path}");
+                if (!suppressWhisper) ShowWhisper($"→ {path}");
                 ClearInteractionAfterJump();
                 return path;
             }

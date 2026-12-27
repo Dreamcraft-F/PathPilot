@@ -1,6 +1,7 @@
 # .NET / C# build outputs
 bin/
 obj/
+dist/
 publish/
 artifacts/
 
