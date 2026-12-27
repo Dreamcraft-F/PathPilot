@@ -11,7 +11,7 @@
 - **成品安装包位置**：`dist/PathPilot-win-x64.zip`（**5.72 MB**，仅 4 个纯净文件：`PathPilot.exe`、`Uninstall.exe`、`libSkiaSharp.dll`、`e_sqlite3.dll`，不含任何 `txt` 或 `data\`）
 - **本机环境备注**：
   - OS：Windows 11（2560×1440 @ 150% DPI）
-  - 上一阶段为做裸机 `.NET` 引导弹窗实测，已临时卸载本机 `.NET 8 SDK`；若后续需要重新编译 C# 客户端或打 `-SelfContained` 独立版，只需执行 `winget install Microsoft.DotNet.SDK.8`（1 分钟恢复）。
+  - `.NET 8` 运行环境已恢复（已安装 `Microsoft.WindowsDesktop.App 8.0.34` 运行时，可直接运行客户端；若后续需要重新编译 C# 客户端或打 `-SelfContained` 独立版，只需补装 `.NET 8 SDK`：`winget install Microsoft.DotNet.SDK.8`）。
 
 ---
 
@@ -63,12 +63,12 @@
 
 ---
 
-## 4. 可直接复用的视觉与代码资产（做官网与代码演示视频的关键优势）
+## 4. 视觉与代码参考资产（注意区分终版真相源与前期原型）
 
-新对话做官网和**代码生成演示视频**时，不必从零捏造效果，可直接复用仓库内已有资产：
-- **[prototypes/direction-a-fluid-wave/index.html](file:///d:/Workspace/Projects/personalProjects/Pathpilot/prototypes/direction-a-fluid-wave/index.html)**：方向 A「活体光波」纯前端 Canvas 高保真交互原型，包含完整的三层谐波、弹簧物理、$C^1$ 并流光丝、异步脉冲、滚动流淌与悬停交互代码；
-- **[src/PathPilot/Overlay/FluidWave/FluidWaveRenderer.cs](file:///d:/Workspace/Projects/personalProjects/Pathpilot/src/PathPilot/Overlay/FluidWave/FluidWaveRenderer.cs)**：最终真机版光波与交互状态机（含最新涟漪、搜索独立光标、终端命令提示、`Ctrl+A` / `clear` 珊瑚色预览态、拖放所见即所得提示）；
-- **[docs/rules-and-pitfalls.md](file:///d:/Workspace/Projects/personalProjects/Pathpilot/docs/rules-and-pitfalls.md)** 与 **[docs/architecture.md](file:///d:/Workspace/Projects/personalProjects/Pathpilot/docs/architecture.md)**：完整设计规范与技术细节。
+新对话做官网和**代码生成演示视频**时，请严格以**真机终版代码**为唯一视觉与交互基准：
+- **[src/PathPilot/Overlay/FluidWave/FluidWaveRenderer.cs](file:///d:/Workspace/Projects/personalProjects/Pathpilot/src/PathPilot/Overlay/FluidWave/FluidWaveRenderer.cs)**（**最终视觉与交互的唯一真相来源**）：包含真机终版的 7 段实时背景折射配色、三层谐波与弹簧物理、$C^1$ 并流光丝、最新点击涟漪、搜索独立光标、终端命令提示、`Ctrl+A` / `clear` 珊瑚色预览态、拖放所见即所得提示等全部真实效果；
+- **[docs/rules-and-pitfalls.md](file:///d:/Workspace/Projects/personalProjects/Pathpilot/docs/rules-and-pitfalls.md)** 与 **[docs/architecture.md](file:///d:/Workspace/Projects/personalProjects/Pathpilot/docs/architecture.md)**：完整设计规范、交互边界与工程技术细节；
+- **[prototypes/direction-a-fluid-wave/index.html](file:///d:/Workspace/Projects/personalProjects/Pathpilot/prototypes/direction-a-fluid-wave/index.html)** —— **`[前期视觉演示验收结果 · 后续代码与效果已偏离 · 不可直接使用]`**：该文件仅是早期方向 A 视觉定型阶段的前端原型，与最终落地的真机版在配色机制（未含 7 段背景折射）、光波参数、交互手势（未含终端命令、清理预览、拼音搜索、拖放归档等）及细节效果上均已有明显偏离，**严禁直接复用其代码或效果作为官网/演示视频的成品**，仅可在追溯早期灵感时作历史参考。
 
 ---
 
