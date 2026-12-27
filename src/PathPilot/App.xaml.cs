@@ -1,11 +1,14 @@
 using System.Drawing;
 using System.IO;
 using System.Windows;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using PathPilot.Core.Clustering;
+using PathPilot.Core.Deletion;
 using PathPilot.Core.Dwell;
 using PathPilot.Core.Filtering;
 using PathPilot.Core.Models;
+using PathPilot.Core.Validation;
 using PathPilot.Overlay;
 using PathPilot.Overlay.FluidWave;
 using PathPilot.Platform;
@@ -19,6 +22,7 @@ public partial class App : System.Windows.Application
     private const string MutexName = @"Local\PathPilot_v2_SingleInstance_Mutex";
 
     private Mutex? _singleInstanceMutex;
+    private bool _ownsMutex;
     private SettingsStore? _settingsStore;
     private AppSettings _settings = new();
     private PathRepository? _repository;
@@ -26,7 +30,10 @@ public partial class App : System.Windows.Application
     private ExplorerMonitor? _explorerMonitor;
     private DwellTracker? _dwellTracker;
     private JumpRouter? _jumpRouter;
+    private DispatcherTimer? _existenceTimer;
+
     private readonly PathFilter _pathFilter = new();
+    private readonly PathExistenceChecker _existenceChecker = new();
     private readonly FileArchiveService _archiveService = new();
     private readonly LocalLcaClusterer _clusterer = new();
 
@@ -34,6 +41,14 @@ public partial class App : System.Windows.Application
     private OverlayWindow? _overlayWindow;
     private KeyboardFilterHook? _keyboardHook;
     private WinForms.NotifyIcon? _trayIcon;
+
+    // 缓存最新一次后台存在性校验结果（保证 60fps 渲染与聚类零磁盘 I/O 阻塞）
+    private List<PathRecord> _cachedValidRecords = new();
+    private List<PathRecord> _cachedMissingFavorites = new();
+    private DateTimeOffset _lastExistenceCheckUtc = DateTimeOffset.MinValue;
+    private int _existenceCheckRunning;
+    private int _existenceRerunRequested;
+    private long _syncGeneration;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -49,6 +64,7 @@ public partial class App : System.Windows.Application
         };
 
         _singleInstanceMutex = new Mutex(true, MutexName, out var createdNew);
+        _ownsMutex = createdNew;
         if (!createdNew)
         {
             Shutdown();
@@ -87,24 +103,40 @@ public partial class App : System.Windows.Application
 
         _overlayWindow = new OverlayWindow(_renderer)
         {
-            AutoAdaptiveTheme = _settings.Theme == ThemePreference.AutoAdaptive
+            AutoAdaptiveTheme = _settings.Theme == ThemePreference.AutoAdaptive,
+            DefaultDropAction = _settings.FileDropAction
         };
         _overlayWindow.PathJumpRequested += OnPathJumpRequested;
         _overlayWindow.FavoriteToggleRequested += OnFavoriteToggleRequested;
+        _overlayWindow.PathCopyRequested += OnPathCopyRequested;
+        _overlayWindow.PathDeleteRequested += OnPathDeleteRequested;
         _overlayWindow.FilesDroppedOnPath += OnFilesDroppedOnPath;
-        _overlayWindow.SearchQueryChanged += RefreshNodesFromDb;
+        _overlayWindow.SearchQueryChanged += RebuildWaveFromCache;
+        _overlayWindow.WaveExpanded += () => TriggerBackgroundExistenceSync(force: false);
 
-        // 4. 首次空库时，无感导入当前已打开的真实资源管理器标签页（若都没有，仅放真实存在的常用目录）
+        // 4. 首次空库时无感导入当前已打开的真实资源管理器标签页，并立刻启动后台存在性校验
         InitializeRecordsIfEmptyAsync();
-        RefreshNodesFromDb(string.Empty);
+        TriggerBackgroundExistenceSync(force: true);
 
-        // 5. 启动无焦点盲打钩子、系统托盘与 WinEvent 监控
+        // 每 30 秒后台温和巡检一次本地固定盘路径是否被移走/改名/删除
+        _existenceTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(30)
+        };
+        _existenceTimer.Tick += (_, _) => TriggerBackgroundExistenceSync(force: true);
+        _existenceTimer.Start();
+
+        // 5. 启动无焦点光波键盘钩子（盲打英文/拼音 + Ctrl+C 复制 + Delete 精准删除）
         _keyboardHook = new KeyboardFilterHook(
             shouldIntercept: () => _renderer.IsExpanded && _renderer.IsCursorInWaveArea,
+            hasActionTarget: () => _renderer.WantsPointerCursor,
+            isSearchEmpty: () => string.IsNullOrEmpty(_renderer.SearchQuery),
             onChar: ch => _overlayWindow.DispatchSearchChar(ch),
             onBackspace: () => _overlayWindow.DispatchSearchBackspace(),
             onEnter: () => _overlayWindow.DispatchSearchConfirm(),
-            onEscape: () => _overlayWindow.DispatchSearchClear());
+            onEscape: () => _overlayWindow.DispatchSearchClear(),
+            onCopy: () => _overlayWindow.DispatchCopyHovered(),
+            onDelete: () => _overlayWindow.DispatchDeleteHovered());
         _keyboardHook.Start();
 
         SetupTrayIcon();
@@ -120,7 +152,6 @@ public partial class App : System.Windows.Application
         if (_repository == null || _shellInterop == null) return;
         if (_repository.GetActiveRecords(1).Count > 0) return;
 
-        // 优先扫描此刻用户已经打开的所有资源管理器窗口/标签页
         var openPaths = await _shellInterop.GetAllOpenExplorerPathsAsync();
         var added = 0;
         var now = DateTimeOffset.UtcNow;
@@ -134,7 +165,6 @@ public partial class App : System.Windows.Application
             }
         }
 
-        // 若此刻没有任何打开的资源管理器，仅放入当前机器上真实存在的 Downloads 与桌面，避免空屏
         if (added == 0)
         {
             var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -153,7 +183,74 @@ public partial class App : System.Windows.Application
             }
         }
 
-        await Dispatcher.InvokeAsync(() => RefreshNodesFromDb(_renderer?.SearchQuery ?? string.Empty));
+        TriggerBackgroundExistenceSync(force: true);
+    }
+
+    /// <summary>
+    /// 在后台线程执行存在性校验（严格先于 Local LCA 聚类）：
+    /// - 普通死路径静默软删，彻底消除对新路径合并的污染；
+    /// - 失效收藏剥离出正常聚合块，单独以温和失效态提示。
+    /// </summary>
+    private void TriggerBackgroundExistenceSync(bool force)
+    {
+        if (_repository == null) return;
+        var now = DateTimeOffset.UtcNow;
+        if (!force && (now - _lastExistenceCheckUtc).TotalSeconds < 6) return;
+
+        // 若后台巡检已在执行中，遇到强制刷新请求（删除/收藏/新访问）登记重跑脏标记，绝不丢弃或让旧快照覆盖新状态
+        if (Interlocked.Exchange(ref _existenceCheckRunning, 1) == 1)
+        {
+            if (force)
+            {
+                Interlocked.Exchange(ref _existenceRerunRequested, 1);
+            }
+            return;
+        }
+
+        _lastExistenceCheckUtc = now;
+        var gen = Interlocked.Increment(ref _syncGeneration);
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var all = _repository.GetActiveRecords(300);
+                var eval = _existenceChecker.Evaluate(all);
+
+                // 仅按精确记录 ID 软删已不存在的普通路径，绝不用前缀删以免波及子目录下的收藏记录！
+                if (eval.MissingNonFavorites.Count > 0)
+                {
+                    _repository.SoftDeleteByIds(eval.MissingNonFavorites.Select(r => r.Id));
+                }
+
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (gen != Interlocked.Read(ref _syncGeneration)) return;
+                    _cachedValidRecords = eval.ValidRecords;
+                    _cachedMissingFavorites = eval.MissingFavorites;
+                    RebuildWaveFromCache(_renderer?.SearchQuery ?? string.Empty);
+                });
+            }
+            catch
+            {
+                // ignore background validation errors
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _existenceCheckRunning, 0);
+                if (Interlocked.Exchange(ref _existenceRerunRequested, 0) == 1)
+                {
+                    TriggerBackgroundExistenceSync(force: true);
+                }
+            }
+        });
+    }
+
+    private void RebuildWaveFromCache(string query)
+    {
+        if (_renderer == null) return;
+        var nodes = _clusterer.BuildNodes(_cachedValidRecords, query, _cachedMissingFavorites);
+        _renderer.SetNodes(nodes);
     }
 
     private void OnExplorerLocationChanged(string? rawPath, IntPtr hwnd)
@@ -174,8 +271,7 @@ public partial class App : System.Windows.Application
 
         Dispatcher.BeginInvoke(() =>
         {
-            RefreshNodesFromDb(_renderer?.SearchQuery ?? string.Empty);
-            // 无感吸纳新路径：光波轻轻荡起一道优雅涟漪
+            TriggerBackgroundExistenceSync(force: true);
             _renderer?.TriggerRipple(0.28f, 1.35f);
         });
     }
@@ -185,20 +281,14 @@ public partial class App : System.Windows.Application
         _repository?.AddDwellDuration(displayPath, extraDwellMs);
     }
 
-    private void RefreshNodesFromDb(string query)
-    {
-        if (_renderer == null || _repository == null) return;
-        var records = _repository.GetActiveRecords(300);
-        var nodes = _clusterer.BuildNodes(records, query);
-        _renderer.SetNodes(nodes);
-    }
-
     private async void OnPathJumpRequested(string path)
     {
         if (_jumpRouter == null) return;
         var result = await _jumpRouter.JumpToAsync(path);
         if (!result.Succeeded)
         {
+            // 若点击时发现该目录刚刚被删/移走，立即触发一次后台同步把死路径清干净
+            TriggerBackgroundExistenceSync(force: true);
             await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(result.Message));
         }
         else if (result.Message.StartsWith("已激活窗口", StringComparison.Ordinal))
@@ -207,19 +297,61 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private void OnPathCopyRequested(string path)
+    {
+        try
+        {
+            System.Windows.Clipboard.SetText(path);
+            _renderer?.ShowWhisper($"已复制 · {path}");
+        }
+        catch
+        {
+            _renderer?.ShowWhisper("复制路径失败（剪贴板被占用）");
+        }
+    }
+
+    private void OnPathDeleteRequested(DeleteResolution resolution)
+    {
+        if (resolution.Kind == DeleteTargetKind.BlockedUpstreamBreadcrumb)
+        {
+            _renderer?.ShowWhisper(resolution.FeedbackMessage ?? "上游路径仅用于导航，不支持删除");
+            return;
+        }
+
+        if (_repository == null || string.IsNullOrWhiteSpace(resolution.TargetPrefix))
+            return;
+
+        // 单终点节点仅精确软删该条记录（绝不级联清光子路径或整盘历史）；聚合根与支脉段按前缀精准级联软删
+        var isPrefixDelete = resolution.Kind is DeleteTargetKind.ClusterRoot or DeleteTargetKind.BranchSegment;
+        if (isPrefixDelete)
+        {
+            _repository.SoftDeleteByPrefix(resolution.TargetPrefix);
+        }
+        else
+        {
+            _repository.SoftDeleteExact(resolution.TargetPrefix);
+        }
+
+        _dwellTracker?.InvalidatePath(resolution.TargetPrefix, isPrefixDelete);
+        _renderer?.TriggerRipple(0.5f, 0.85f);
+        _renderer?.ShowWhisper(resolution.FeedbackMessage ?? "已移除路径");
+        TriggerBackgroundExistenceSync(force: true);
+    }
+
     private void OnFavoriteToggleRequested(WaveNode node)
     {
         if (_repository == null) return;
         var nextFav = !node.IsFavorite;
-        var ids = node.Branches.Select(b => b.RecordId).ToList();
+        // 同步更新子支脉与被祖先自吸收的父目录记录 ID，彻底杜绝僵尸收藏
+        var ids = node.GetAllRecordIds().ToList();
         _repository.SetFavoriteByIds(ids, nextFav);
-        RefreshNodesFromDb(_renderer?.SearchQuery ?? string.Empty);
+        TriggerBackgroundExistenceSync(force: true);
         _renderer?.ShowWhisper(nextFav ? $"★ 已收藏「{node.Label}」" : $"已取消收藏「{node.Label}」");
     }
 
-    private async void OnFilesDroppedOnPath(string[] files, string destDir)
+    private async void OnFilesDroppedOnPath(string[] files, string destDir, FileDropAction action)
     {
-        var result = await _archiveService.ArchiveAsync(files, destDir, _settings.FileDropAction);
+        var result = await _archiveService.ArchiveAsync(files, destDir, action);
         await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(result.Summary));
     }
 
@@ -234,14 +366,12 @@ public partial class App : System.Windows.Application
 
         var menu = new WinForms.ContextMenuStrip();
 
-        // 停靠位置
         var dockMenu = new WinForms.ToolStripMenuItem("停靠位置");
         var dockRight = new WinForms.ToolStripMenuItem("屏幕右侧边缘", null, (_, _) => SwitchDock(DockEdge.Right));
         var dockLeft = new WinForms.ToolStripMenuItem("屏幕左侧边缘（无滚动条）", null, (_, _) => SwitchDock(DockEdge.Left));
         var dockBottom = new WinForms.ToolStripMenuItem("底部任务栏上沿", null, (_, _) => SwitchDock(DockEdge.Bottom));
         dockMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { dockRight, dockLeft, dockBottom });
 
-        // 主题模式
         var themeMenu = new WinForms.ToolStripMenuItem("主题适配");
         var themeAdaptive = new WinForms.ToolStripMenuItem("7段实时背景折射渐变（推荐）", null, (_, _) => SwitchTheme(ThemePreference.AutoAdaptive));
         var themeAuto = new WinForms.ToolStripMenuItem("跟随 Windows 系统", null, (_, _) => SwitchTheme(ThemePreference.FollowSystem));
@@ -249,29 +379,24 @@ public partial class App : System.Windows.Application
         var themeLight = new WinForms.ToolStripMenuItem("温润浅色", null, (_, _) => SwitchTheme(ThemePreference.Light));
         themeMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { themeAdaptive, themeAuto, themeDark, themeLight });
 
-        // 光波配色（固定主题时生效）
         var paletteMenu = new WinForms.ToolStripMenuItem("固定主题配色");
         var palSilver = new WinForms.ToolStripMenuItem("月白液银", null, (_, _) => SwitchPalette(WavePaletteKind.MoonSilver));
         var palCyan = new WinForms.ToolStripMenuItem("青岚微光", null, (_, _) => SwitchPalette(WavePaletteKind.CyanMist));
         var palSand = new WinForms.ToolStripMenuItem("暖砂纸墨", null, (_, _) => SwitchPalette(WavePaletteKind.WarmSand));
         paletteMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { palSilver, palCyan, palSand });
 
-        // 支脉样式
         var branchMenu = new WinForms.ToolStripMenuItem("支脉样式");
         var brSilk = new WinForms.ToolStripMenuItem("并流光丝（推荐）", null, (_, _) => SwitchBranchStyle(BranchStyleKind.SilkFilament));
         var brClean = new WinForms.ToolStripMenuItem("纯留白", null, (_, _) => SwitchBranchStyle(BranchStyleKind.MinimalClean));
         branchMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { brSilk, brClean });
 
-        // 拖放归档模式
-        var dropMenu = new WinForms.ToolStripMenuItem("拖放文件到光波");
+        var dropMenu = new WinForms.ToolStripMenuItem("拖放文件默认动作（拖时按 Ctrl 复制 / Shift 移动）");
         var dropMove = new WinForms.ToolStripMenuItem("移动文件（推荐）", null, (_, _) => SwitchDropAction(FileDropAction.Move));
         var dropCopy = new WinForms.ToolStripMenuItem("复制文件", null, (_, _) => SwitchDropAction(FileDropAction.Copy));
         dropMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { dropMove, dropCopy });
 
-        // 隐私模式
         var privacyItem = new WinForms.ToolStripMenuItem("隐私模式（暂停无感记录）", null, (_, _) => TogglePrivacyMode());
 
-        // 数据维护
         var dataMenu = new WinForms.ToolStripMenuItem("历史记录管理");
         dataMenu.DropDownItems.Add("立即导入当前打开的文件夹", null, async (_, _) => await ImportOpenExplorerNowAsync());
         dataMenu.DropDownItems.Add("清理已不存在的失效路径", null, (_, _) => PruneMissingPaths());
@@ -357,7 +482,8 @@ public partial class App : System.Windows.Application
     {
         _settings.FileDropAction = action;
         _settingsStore?.Save(_settings);
-        _renderer?.ShowWhisper(action == FileDropAction.Move ? "拖放模式：移动文件" : "拖放模式：复制文件");
+        if (_overlayWindow != null) _overlayWindow.DefaultDropAction = action;
+        _renderer?.ShowWhisper(action == FileDropAction.Move ? "默认拖放模式：移动文件" : "默认拖放模式：复制文件");
     }
 
     private void TogglePrivacyMode()
@@ -367,7 +493,9 @@ public partial class App : System.Windows.Application
         if (_explorerMonitor != null) _explorerMonitor.IsPaused = _settings.PrivacyMode;
         if (_trayIcon != null)
         {
+            var oldIcon = _trayIcon.Icon;
             _trayIcon.Icon = CreateMinimalWaveIcon(_settings.PrivacyMode);
+            oldIcon?.Dispose();
             _trayIcon.Text = _settings.PrivacyMode ? "PathPilot v2 · 隐私模式（已暂停记录）" : "PathPilot v2 · 活体光波";
         }
         _renderer?.ShowWhisper(_settings.PrivacyMode ? "隐私模式已开启（暂停记录）" : "隐私模式已关闭（恢复无感记录）");
@@ -388,18 +516,19 @@ public partial class App : System.Windows.Application
         }
         await Dispatcher.InvokeAsync(() =>
         {
-            RefreshNodesFromDb(_renderer?.SearchQuery ?? string.Empty);
+            TriggerBackgroundExistenceSync(force: true);
             _renderer?.TriggerRipple(0.4f, 1.3f);
             _renderer?.ShowWhisper(count > 0 ? $"已导入 {count} 个已打开的文件夹" : "当前没有已打开的资源管理器窗口");
         });
     }
 
-    private void PruneMissingPaths()
+    private async void PruneMissingPaths()
     {
         if (_repository == null) return;
-        var removed = _repository.PruneMissingDirectories();
-        RefreshNodesFromDb(_renderer?.SearchQuery ?? string.Empty);
-        _renderer?.ShowWhisper(removed > 0 ? $"已清理 {removed} 条失效路径" : "所有路径均有效");
+        var removed = await Task.Run(() => _repository.PruneMissingDirectories());
+        TriggerBackgroundExistenceSync(force: true);
+        await Dispatcher.InvokeAsync(() =>
+            _renderer?.ShowWhisper(removed > 0 ? $"已清理 {removed} 条失效路径" : "所有路径均有效"));
     }
 
     private void ClearNonFavoriteHistory()
@@ -407,7 +536,7 @@ public partial class App : System.Windows.Application
         if (_repository == null) return;
         var removed = _repository.ClearHistory(keepFavorites: true);
         _dwellTracker?.Reset();
-        RefreshNodesFromDb(_renderer?.SearchQuery ?? string.Empty);
+        TriggerBackgroundExistenceSync(force: true);
         _renderer?.ShowWhisper($"已清空 {removed} 条非收藏历史");
     }
 
@@ -438,7 +567,16 @@ public partial class App : System.Windows.Application
         g.DrawBezier(pen, 3, 18, 10, 6, 22, 26, 29, 14);
         using var pen2 = new Pen(c2, 1.4f);
         g.DrawBezier(pen2, 4, 21, 12, 10, 20, 28, 28, 17);
-        return Icon.FromHandle(bmp.GetHicon());
+        var hIcon = bmp.GetHicon();
+        try
+        {
+            using var temp = Icon.FromHandle(hIcon);
+            return (Icon)temp.Clone();
+        }
+        finally
+        {
+            NativeMethods.DestroyIcon(hIcon);
+        }
     }
 
     private static void LogCrash(string kind, Exception ex)
@@ -457,19 +595,26 @@ public partial class App : System.Windows.Application
     protected override void OnExit(ExitEventArgs e)
     {
         SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
+        _existenceTimer?.Stop();
         _explorerMonitor?.Dispose();
         _dwellTracker?.Dispose();
         _keyboardHook?.Dispose();
         if (_trayIcon != null)
         {
             _trayIcon.Visible = false;
+            var icon = _trayIcon.Icon;
+            _trayIcon.Icon = null;
+            icon?.Dispose();
             _trayIcon.Dispose();
         }
         _overlayWindow?.Close();
         _renderer?.Dispose();
         _shellInterop?.Dispose();
         _repository?.Dispose();
-        _singleInstanceMutex?.ReleaseMutex();
+        if (_ownsMutex)
+        {
+            _singleInstanceMutex?.ReleaseMutex();
+        }
         _singleInstanceMutex?.Dispose();
         base.OnExit(e);
     }

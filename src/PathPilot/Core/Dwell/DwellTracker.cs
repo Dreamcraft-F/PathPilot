@@ -153,6 +153,39 @@ public sealed class DwellTracker : IDisposable
         }
     }
 
+    /// <summary>
+    /// 精准清除与被删除路径匹配的挂起/冷却状态，而不干扰用户当前停留在其他无关目录上的停留计时。
+    /// 若删除的正是资源管理器当前已确认目录，保留 _confirmedNorm 占位防止点击窗口内文件 1.5s 后立刻重新入库，
+    /// 直到用户主动切离再重新进入。
+    /// </summary>
+    public void InvalidatePath(string rawPrefix, bool prefixMatch)
+    {
+        var norm = PathRecord.Normalize(rawPrefix);
+        if (string.IsNullOrEmpty(norm)) return;
+        var withSlash = norm.EndsWith('\\') ? norm : norm + "\\";
+
+        bool Matches(string? candidate) =>
+            candidate != null &&
+            (candidate == norm || (prefixMatch && candidate.StartsWith(withSlash, StringComparison.Ordinal)));
+
+        lock (_sync)
+        {
+            if (Matches(_pendingNorm))
+            {
+                CancelPendingLocked();
+            }
+
+            if (Matches(_confirmedNorm))
+            {
+                // 保持 _confirmedNorm 占位避免同一窗口内触发 FOCUS 事件后 1.5s 立刻诈尸，但清空 _confirmedDisplay 阻止结算停留
+                _confirmedDisplay = null;
+            }
+
+            var toRemove = _lastConfirmedUtc.Keys.Where(k => Matches(k)).ToList();
+            foreach (var k in toRemove) _lastConfirmedUtc.Remove(k);
+        }
+    }
+
     public void Reset()
     {
         lock (_sync)

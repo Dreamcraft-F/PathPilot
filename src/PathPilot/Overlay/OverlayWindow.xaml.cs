@@ -3,8 +3,11 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Microsoft.Win32;
+using PathPilot.Core.Deletion;
 using PathPilot.Core.Models;
 using PathPilot.Platform;
+using PathPilot.Storage;
 using SkiaSharp.Views.Desktop;
 
 namespace PathPilot.Overlay;
@@ -21,16 +24,21 @@ public partial class OverlayWindow : Window
     private double _lastIdlePaintSeconds;
     private double _lastBackdropSampleSeconds = -10;
     private bool _isDraggingFile;
+    private bool _wasExpanded;
     private IntPtr _hwnd = IntPtr.Zero;
     private bool _isClickThroughApplied;
     private HwndSource? _hwndSource;
 
     public bool AutoAdaptiveTheme { get; set; } = true;
+    public FileDropAction DefaultDropAction { get; set; } = FileDropAction.Move;
 
     public event Action<string>? PathJumpRequested;
     public event Action<WaveNode>? FavoriteToggleRequested;
-    public event Action<string[], string>? FilesDroppedOnPath;
+    public event Action<string>? PathCopyRequested;
+    public event Action<DeleteResolution>? PathDeleteRequested;
+    public event Action<string[], string, FileDropAction>? FilesDroppedOnPath;
     public event Action<string>? SearchQueryChanged;
+    public event Action? WaveExpanded;
 
     public OverlayWindow(IOverlayRenderer renderer)
     {
@@ -44,6 +52,7 @@ public partial class OverlayWindow : Window
 
         MouseLeftButtonDown += OnMouseLeftDown;
         MouseRightButtonUp += OnMouseRightUp;
+        MouseDown += OnMouseMiddleDown;
         MouseWheel += OnMouseWheel;
         DragEnter += OnDragEnterOrOver;
         DragOver += OnDragEnterOrOver;
@@ -109,11 +118,18 @@ public partial class OverlayWindow : Window
     {
         ApplyDockGeometry();
         _lastSeconds = _clock.Elapsed.TotalSeconds;
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         CompositionTarget.Rendering += OnRenderTick;
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.BeginInvoke(ApplyDockGeometry);
     }
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         CompositionTarget.Rendering -= OnRenderTick;
         _hwndSource?.RemoveHook(WndProc);
     }
@@ -166,6 +182,11 @@ public partial class OverlayWindow : Window
         var leftButtonDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
         var sysDragActive = leftButtonDown && NativeMethods.IsSystemDragInProgress();
         var effectiveDragging = _isDraggingFile || sysDragActive;
+        if (effectiveDragging)
+        {
+            var effectiveAction = ResolveEffectiveDropAction();
+            _renderer.SetDragDropVerb(effectiveAction == FileDropAction.Copy ? "复制" : "移动");
+        }
         var pointerInteractive = false;
 
         if (NativeMethods.GetCursorPos(out var pt) && ActualWidth > 1 && ActualHeight > 1)
@@ -208,6 +229,17 @@ public partial class OverlayWindow : Window
         }
 
         _renderer.Step(dt, (float)ActualWidth, (float)ActualHeight);
+
+        if (_renderer.IsExpanded && !_wasExpanded)
+        {
+            _wasExpanded = true;
+            WaveExpanded?.Invoke();
+        }
+        else if (!_renderer.IsExpanded && _wasExpanded)
+        {
+            _wasExpanded = false;
+        }
+
         Cursor = _renderer.WantsPointerCursor ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow;
 
         // 展开/交互/涟漪/变色过渡期满帧 60fps；完全休眠呼吸时降至 ~25fps 降低 CPU 与内存压力
@@ -246,10 +278,26 @@ public partial class OverlayWindow : Window
         }
     }
 
+    private void OnMouseMiddleDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Middle) return;
+        TriggerCopyCurrentTarget();
+        e.Handled = true;
+    }
+
     private void OnMouseWheel(object sender, MouseWheelEventArgs e)
     {
         _renderer.HandleWheel(e.Delta);
         e.Handled = true;
+    }
+
+    private FileDropAction ResolveEffectiveDropAction()
+    {
+        var ctrl = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_CONTROL) & 0x8000) != 0;
+        var shift = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_SHIFT) & 0x8000) != 0;
+        if (ctrl && !shift) return FileDropAction.Copy;
+        if (shift && !ctrl) return FileDropAction.Move;
+        return DefaultDropAction;
     }
 
     private void OnDragEnterOrOver(object sender, System.Windows.DragEventArgs e)
@@ -257,9 +305,20 @@ public partial class OverlayWindow : Window
         if (e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop))
         {
             _isDraggingFile = true;
+            var action = ResolveEffectiveDropAction();
+            _renderer.SetDragDropVerb(action == FileDropAction.Copy ? "复制" : "移动");
             var pos = e.GetPosition(this);
             _renderer.UpdatePointer((float)pos.X, (float)pos.Y, true, true, true);
-            e.Effects = System.Windows.DragDropEffects.Move;
+            if (_renderer.IsHoveringMissingNode)
+            {
+                e.Effects = System.Windows.DragDropEffects.None;
+            }
+            else
+            {
+                e.Effects = action == FileDropAction.Copy
+                    ? System.Windows.DragDropEffects.Copy
+                    : System.Windows.DragDropEffects.Move;
+            }
         }
         else
         {
@@ -275,13 +334,41 @@ public partial class OverlayWindow : Window
             e.Data.GetData(System.Windows.DataFormats.FileDrop) is string[] files &&
             files.Length > 0)
         {
+            var action = ResolveEffectiveDropAction();
             var dest = _renderer.HandleFileDrop(files);
             if (!string.IsNullOrEmpty(dest))
             {
-                FilesDroppedOnPath?.Invoke(files, dest);
+                FilesDroppedOnPath?.Invoke(files, dest, action);
             }
         }
         e.Handled = true;
+    }
+
+    public void DispatchCopyHovered()
+    {
+        Dispatcher.BeginInvoke(TriggerCopyCurrentTarget);
+    }
+
+    public void DispatchDeleteHovered()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            var res = _renderer.ResolveDeleteTarget();
+            if (res.Kind != DeleteTargetKind.None)
+            {
+                PathDeleteRequested?.Invoke(res);
+            }
+        });
+    }
+
+    private void TriggerCopyCurrentTarget()
+    {
+        var path = _renderer.ResolveCopyTarget();
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            _renderer.TriggerRipple(0.5f, 0.75f);
+            PathCopyRequested?.Invoke(path);
+        }
     }
 
     public void DispatchSearchChar(char ch)

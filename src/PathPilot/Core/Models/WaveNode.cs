@@ -28,5 +28,21 @@ public sealed class WaveNode
     public DateTimeOffset LatestVisitUtc { get; init; }
     public required string TimeLabel { get; init; }
     public bool IsCluster { get; init; }
+    public bool IsMissing { get; init; }
     public required List<PathBranch> Branches { get; init; }
+
+    /// <summary>
+    /// 被祖先自吸收（Ancestor Subsumption）归并进本节点的父目录记录 ID 列表，
+    /// 确保右键取消收藏等操作同步更新被吸收的父目录，彻底杜绝僵尸收藏。
+    /// </summary>
+    public IReadOnlyList<string> SubsumedRecordIds { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// 返回与本节点关联的全部持久化记录 ID（含子支脉与被吸收的祖先目录）。
+    /// </summary>
+    public IEnumerable<string> GetAllRecordIds() =>
+        SubsumedRecordIds
+            .Concat(Branches.Select(b => b.RecordId))
+            .Where(id => !string.IsNullOrEmpty(id))
+            .Distinct();
 }

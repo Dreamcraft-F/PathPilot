@@ -42,14 +42,18 @@ public interface IOverlayRenderer : IDisposable
     bool IsExpanded { get; }
     bool IsCursorInWaveArea { get; }
     bool WantsPointerCursor { get; }
+    bool IsHoveringMissingNode { get; }
     bool HasActiveAnimation { get; }
 
     void SetNodes(IReadOnlyList<WaveNode> nodes);
     void SetAdaptiveBackdrop(SKColor[]? segLine0, SKColor[]? segLine1, SKColor[]? segGlow);
+    void SetDragDropVerb(string verb);
     void UpdatePointer(float x, float y, bool insideWindow, bool draggingFile, bool mouseButtonDown);
     void HandleWheel(int delta);
     string? HandleLeftClick();
     WaveNode? HandleRightClick();
+    string? ResolveCopyTarget();
+    Core.Deletion.DeleteResolution ResolveDeleteTarget();
     string? HandleFileDrop(string[] filePaths);
     void TriggerRipple(float originRatio = 0.5f, float strength = 1.0f);
     void ShowWhisper(string message);

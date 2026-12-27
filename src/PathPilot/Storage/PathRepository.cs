@@ -1,6 +1,7 @@
 using System.IO;
 using Microsoft.Data.Sqlite;
 using PathPilot.Core.Models;
+using PathPilot.Core.Validation;
 
 namespace PathPilot.Storage;
 
@@ -219,6 +220,57 @@ public sealed class PathRepository : IDisposable
     }
 
     /// <summary>
+    /// 精确按单条记录路径软删除（用于 Delete 键删除单终点节点，绝不级联误杀子目录或整盘历史）。
+    /// </summary>
+    public int SoftDeleteExact(string rawPath)
+    {
+        var norm = PathRecord.Normalize(rawPath);
+        if (string.IsNullOrEmpty(norm)) return 0;
+
+        lock (_sync)
+        {
+            EnsureOpen();
+            using var cmd = _conn!.CreateCommand();
+            cmd.CommandText = """
+                UPDATE path_records
+                SET is_deleted = 1, is_favorite = 0
+                WHERE is_deleted = 0 AND norm_path = $exact;
+                """;
+            cmd.Parameters.AddWithValue("$exact", norm);
+            return cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>
+    /// 按记录 ID 批量精准软删除（用于后台清理已不存在的普通路径，绝不波及子目录下的收藏记录）。
+    /// </summary>
+    public int SoftDeleteByIds(IEnumerable<string> ids, bool clearFavorite = false)
+    {
+        var idList = ids.Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
+        if (idList.Count == 0) return 0;
+
+        lock (_sync)
+        {
+            EnsureOpen();
+            using var tx = _conn!.BeginTransaction();
+            using var cmd = _conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = clearFavorite
+                ? "UPDATE path_records SET is_deleted = 1, is_favorite = 0 WHERE is_deleted = 0 AND id = $id;"
+                : "UPDATE path_records SET is_deleted = 1 WHERE is_deleted = 0 AND id = $id;";
+            var pId = cmd.Parameters.Add("$id", SqliteType.Text);
+            var affected = 0;
+            foreach (var id in idList)
+            {
+                pId.Value = id;
+                affected += cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+            return affected;
+        }
+    }
+
+    /// <summary>
     /// 安全级联软删除：显式拼接反斜杠并转义 LIKE 通配符，绝不会因 d:\proj 误删 d:\proj2。
     /// </summary>
     public int SoftDeleteByPrefix(string rawPrefix)
@@ -262,32 +314,15 @@ public sealed class PathRepository : IDisposable
         }
     }
 
+    /// <summary>
+    /// 仅清理本地固定磁盘上已不存在的非收藏路径（严格经由 PathExistenceChecker 跳过 UNC 网络盘与可移动 U 盘）。
+    /// </summary>
     public int PruneMissingDirectories()
     {
         var active = GetActiveRecords(1000);
-        var missingIds = active
-            .Where(r => !r.IsFavorite && !Directory.Exists(r.DisplayPath))
-            .Select(r => r.Id)
-            .ToList();
-
-        if (missingIds.Count == 0) return 0;
-
-        lock (_sync)
-        {
-            EnsureOpen();
-            using var tx = _conn!.BeginTransaction();
-            using var cmd = _conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = "UPDATE path_records SET is_deleted = 1 WHERE id = $id;";
-            var pId = cmd.Parameters.Add("$id", SqliteType.Text);
-            foreach (var id in missingIds)
-            {
-                pId.Value = id;
-                cmd.ExecuteNonQuery();
-            }
-            tx.Commit();
-            return missingIds.Count;
-        }
+        var checker = new PathExistenceChecker();
+        var eval = checker.Evaluate(active);
+        return SoftDeleteByIds(eval.MissingNonFavorites.Select(r => r.Id));
     }
 
     private PathRecord? GetByNormPathLocked(string norm)

@@ -23,9 +23,12 @@ internal static class NativeMethods
     public const int VK_BACK = 0x08;
     public const int VK_RETURN = 0x0D;
     public const int VK_ESCAPE = 0x1B;
+    public const int VK_DELETE = 0x2E;
+    public const int VK_C = 0x43;
     public const int VK_SHIFT = 0x10;
     public const int VK_CONTROL = 0x11;
     public const int VK_MENU = 0x12;
+    public const int VK_CAPITAL = 0x14;
     public const int VK_LWIN = 0x5B;
     public const int VK_RWIN = 0x5C;
 
@@ -152,6 +155,10 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool DestroyIcon(IntPtr hIcon);
 
     public static string GetWindowClassName(IntPtr hwnd)
     {

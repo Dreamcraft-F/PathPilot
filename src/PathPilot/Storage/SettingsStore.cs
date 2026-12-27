@@ -76,7 +76,9 @@ public sealed class SettingsStore
             var dir = Path.GetDirectoryName(FilePath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             var json = JsonSerializer.Serialize(settings, JsonOpts);
-            File.WriteAllText(FilePath, json);
+            var tmpPath = FilePath + ".tmp";
+            File.WriteAllText(tmpPath, json);
+            File.Move(tmpPath, FilePath, overwrite: true);
         }
         catch
         {

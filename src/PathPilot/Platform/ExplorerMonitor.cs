@@ -151,10 +151,8 @@ public sealed class ExplorerMonitor : IDisposable
         var path = await _shell.GetActiveExplorerTabPathAsync(targetHwnd);
         if (_isPaused) return;
 
-        if (!string.IsNullOrWhiteSpace(path))
-        {
-            ExplorerLocationChanged?.Invoke(path, targetHwnd);
-        }
+        // 即便切到「此电脑 / 主页 / 回收站」（path 为 null），也要通知 DwellTracker 结算旧目录并取消挂起防抖
+        ExplorerLocationChanged?.Invoke(string.IsNullOrWhiteSpace(path) ? null : path, targetHwnd);
     }
 
     public void Dispose()

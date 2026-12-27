@@ -5,33 +5,46 @@ using System.Text;
 namespace PathPilot.Platform;
 
 /// <summary>
-/// 无焦点抢占的「展开态盲打」键盘过滤器：
-/// 仅在光波处于展开且光标停留在光波区时拦截字符/退格/回车/Esc；
-/// 平时或带 Ctrl/Alt/Win 修饰键时 100% 原样放行给系统与其他软件。
+/// 无焦点抢占的光波交互键盘过滤器：
+/// - 仅当光波处于展开且光标停留在光波区域内时生效；
+/// - 支持：盲打字符（英文/中文拼音首字母）、Backspace、Enter、Esc、Delete（精准删除）、Ctrl+C（复制悬停路径）；
+/// - 鼠标不在光波内或使用其他快捷键时 100% 原样放行给 IDEA/浏览器等前台软件。
 /// </summary>
 public sealed class KeyboardFilterHook : IDisposable
 {
     private readonly Func<bool> _shouldIntercept;
+    private readonly Func<bool> _hasActionTarget;
+    private readonly Func<bool> _isSearchEmpty;
     private readonly Action<char> _onChar;
     private readonly Action _onBackspace;
     private readonly Action _onEnter;
     private readonly Action _onEscape;
+    private readonly Action _onCopy;
+    private readonly Action _onDelete;
 
     private readonly NativeMethods.LowLevelKeyboardProc _proc;
     private IntPtr _hookId = IntPtr.Zero;
 
     public KeyboardFilterHook(
         Func<bool> shouldIntercept,
+        Func<bool> hasActionTarget,
+        Func<bool> isSearchEmpty,
         Action<char> onChar,
         Action onBackspace,
         Action onEnter,
-        Action onEscape)
+        Action onEscape,
+        Action onCopy,
+        Action onDelete)
     {
         _shouldIntercept = shouldIntercept;
+        _hasActionTarget = hasActionTarget;
+        _isSearchEmpty = isSearchEmpty;
         _onChar = onChar;
         _onBackspace = onBackspace;
         _onEnter = onEnter;
         _onEscape = onEscape;
+        _onCopy = onCopy;
+        _onDelete = onDelete;
         _proc = HookCallback;
     }
 
@@ -51,16 +64,26 @@ public sealed class KeyboardFilterHook : IDisposable
     {
         if (nCode >= 0 && wParam == (IntPtr)NativeMethods.WM_KEYDOWN && _shouldIntercept())
         {
-            var ctrl = (NativeMethods.GetKeyState(NativeMethods.VK_CONTROL) & 0x8000) != 0;
-            var alt = (NativeMethods.GetKeyState(NativeMethods.VK_MENU) & 0x8000) != 0;
-            var win = (NativeMethods.GetKeyState(NativeMethods.VK_LWIN) & 0x8000) != 0 ||
-                      (NativeMethods.GetKeyState(NativeMethods.VK_RWIN) & 0x8000) != 0;
+            // OverlayWindow 具备 WS_EX_NOACTIVATE，不能用依赖线程消息队列的 GetKeyState/GetKeyboardState，
+            // 必须使用实时全局物理按键状态 GetAsyncKeyState，避免 Ctrl+C 漏判或误吞 Ctrl+S/Win+E。
+            var ctrl = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_CONTROL) & 0x8000) != 0;
+            var alt = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_MENU) & 0x8000) != 0;
+            var win = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LWIN) & 0x8000) != 0 ||
+                      (NativeMethods.GetAsyncKeyState(NativeMethods.VK_RWIN) & 0x8000) != 0;
+            var shift = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_SHIFT) & 0x8000) != 0;
+
+            var info = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
+            var vk = (int)info.vkCode;
+
+            // 光波内按 Ctrl+C：复制当前悬停路径（仅当存在悬停目标时拦截，否则放行给其他软件）
+            if (ctrl && !alt && !win && vk == NativeMethods.VK_C && _hasActionTarget())
+            {
+                _onCopy();
+                return (IntPtr)1;
+            }
 
             if (!ctrl && !alt && !win)
             {
-                var info = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
-                var vk = (int)info.vkCode;
-
                 if (vk == NativeMethods.VK_ESCAPE)
                 {
                     _onEscape();
@@ -76,21 +99,29 @@ public sealed class KeyboardFilterHook : IDisposable
                     _onEnter();
                     return (IntPtr)1;
                 }
-
-                // 将虚拟键转成可打印字符（支持大小写与符号）
-                var state = new byte[256];
-                if (NativeMethods.GetKeyboardState(state))
+                // 光波展开且光标在光波区内按 Delete：始终拦截绝不漏穿到底层资源管理器/IDE误删真实磁盘文件；
+                // 悬停有效目标（含搜索结果态）即执行精准删除
+                if (vk == NativeMethods.VK_DELETE)
                 {
-                    if ((NativeMethods.GetKeyState(NativeMethods.VK_SHIFT) & 0x8000) != 0)
-                        state[NativeMethods.VK_SHIFT] = 0x80;
-
-                    var sb = new StringBuilder(4);
-                    var count = NativeMethods.ToUnicode(info.vkCode, info.scanCode, state, sb, sb.Capacity, 0);
-                    if (count == 1 && !char.IsControl(sb[0]))
+                    if (_hasActionTarget())
                     {
-                        _onChar(sb[0]);
-                        return (IntPtr)1;
+                        _onDelete();
                     }
+                    return (IntPtr)1;
+                }
+
+                // 手动组装实时键盘状态数组，并以 wFlags=4 (0x0004) 调用 ToUnicode，避免破坏前台软件死键/IME状态
+                var state = new byte[256];
+                if (shift) state[NativeMethods.VK_SHIFT] = 0x80;
+                if ((NativeMethods.GetKeyState(NativeMethods.VK_CAPITAL) & 0x0001) != 0)
+                    state[NativeMethods.VK_CAPITAL] = 0x01;
+
+                var sb = new StringBuilder(4);
+                var count = NativeMethods.ToUnicode(info.vkCode, info.scanCode, state, sb, sb.Capacity, 4);
+                if (count == 1 && !char.IsControl(sb[0]))
+                {
+                    _onChar(sb[0]);
+                    return (IntPtr)1;
                 }
             }
         }

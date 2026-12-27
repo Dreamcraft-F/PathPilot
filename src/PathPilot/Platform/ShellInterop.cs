@@ -125,9 +125,12 @@ public sealed class ShellInterop : IDisposable
         {
             var paths = new List<string>();
             if (_shellApp == null) return paths;
+            object? windowsObj = null;
             try
             {
-                dynamic windows = _shellApp.Windows();
+                windowsObj = _shellApp.Windows();
+                if (windowsObj == null) return paths;
+                dynamic windows = windowsObj;
                 int count = windows.Count;
                 for (var i = 0; i < count; i++)
                 {
@@ -150,12 +153,20 @@ public sealed class ShellInterop : IDisposable
                 }
             }
             catch { }
+            finally
+            {
+                if (windowsObj != null && Marshal.IsComObject(windowsObj))
+                {
+                    try { Marshal.ReleaseComObject(windowsObj); } catch { }
+                }
+            }
             return paths;
         });
     }
 
     /// <summary>
-    /// 查找是否已有打开目标路径的资源管理器窗口，有则恢复并激活到前台，返回 true。
+    /// 查找是否已有「当前激活标签页」正好位于目标路径的资源管理器窗口，有则恢复并激活到前台，返回 true。
+    /// 若目标路径仅隐藏在某个非激活后台标签页中，返回 false 交由 explorer.exe 清晰打开，避免激活错误标签页误导用户。
     /// </summary>
     public Task<bool> TryActivateExistingExplorerAsync(string targetPath)
     {
@@ -164,9 +175,12 @@ public sealed class ShellInterop : IDisposable
         {
             var shell = _shellApp;
             if (shell == null || string.IsNullOrEmpty(targetNorm)) return false;
+            object? windowsObj = null;
             try
             {
-                dynamic windows = shell.Windows();
+                windowsObj = shell.Windows();
+                if (windowsObj == null) return false;
+                dynamic windows = windowsObj;
                 int count = windows.Count;
                 for (var i = 0; i < count; i++)
                 {
@@ -183,6 +197,15 @@ public sealed class ShellInterop : IDisposable
                             var hwnd = new IntPtr((long)((dynamic)item).HWND);
                             if (hwnd != IntPtr.Zero)
                             {
+                                var activeTabHwnd = NativeMethods.FindWindowEx(hwnd, IntPtr.Zero, "ShellTabWindowClass", null);
+                                if (activeTabHwnd != IntPtr.Zero &&
+                                    TryGetTabWindowHandle(item, out var itemTabHwnd) &&
+                                    itemTabHwnd != activeTabHwnd)
+                                {
+                                    // 该路径处于非激活后台标签页，跳过以免激活后展现的却是别的目录
+                                    continue;
+                                }
+
                                 if (NativeMethods.IsIconic(hwnd))
                                     NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
                                 NativeMethods.SetForegroundWindow(hwnd);
@@ -201,6 +224,13 @@ public sealed class ShellInterop : IDisposable
                 }
             }
             catch { }
+            finally
+            {
+                if (windowsObj != null && Marshal.IsComObject(windowsObj))
+                {
+                    try { Marshal.ReleaseComObject(windowsObj); } catch { }
+                }
+            }
             return false;
         });
     }
@@ -213,10 +243,13 @@ public sealed class ShellInterop : IDisposable
         // Windows 11 多标签资源管理器：第一个 ShellTabWindowClass 子窗口即当前激活标签页
         var activeTabHwnd = NativeMethods.FindWindowEx(explorerHwnd, IntPtr.Zero, "ShellTabWindowClass", null);
         string? fallbackMatch = null;
+        object? windowsObj = null;
 
         try
         {
-            dynamic windows = shell.Windows();
+            windowsObj = shell.Windows();
+            if (windowsObj == null) return null;
+            dynamic windows = windowsObj;
             int count = windows.Count;
             for (var i = 0; i < count; i++)
             {
@@ -229,17 +262,21 @@ public sealed class ShellInterop : IDisposable
                     var winHwnd = new IntPtr((long)((dynamic)item).HWND);
                     if (winHwnd != explorerHwnd) continue;
 
+                    // Win11 多标签精准匹配：先比对激活标签页句柄，再提取路径。
+                    // 若当前激活标签页是「主页 / 此电脑 / 回收站」，立刻返回 null，绝不误报后台标签页！
+                    if (activeTabHwnd != IntPtr.Zero)
+                    {
+                        if (TryGetTabWindowHandle(item, out var itemTabHwnd) && itemTabHwnd == activeTabHwnd)
+                        {
+                            return ExtractLocalPath(item);
+                        }
+                    }
+
                     var localPath = ExtractLocalPath(item);
                     if (string.IsNullOrEmpty(localPath)) continue;
 
                     // 无多标签（Win10 或单标签）时直接命中
                     if (activeTabHwnd == IntPtr.Zero)
-                    {
-                        return localPath;
-                    }
-
-                    // Win11 多标签精准匹配：通过 IServiceProvider -> IShellBrowser.GetWindow 比对标签句柄
-                    if (TryGetTabWindowHandle(item, out var itemTabHwnd) && itemTabHwnd == activeTabHwnd)
                     {
                         return localPath;
                     }
@@ -257,6 +294,13 @@ public sealed class ShellInterop : IDisposable
             }
         }
         catch { }
+        finally
+        {
+            if (windowsObj != null && Marshal.IsComObject(windowsObj))
+            {
+                try { Marshal.ReleaseComObject(windowsObj); } catch { }
+            }
+        }
 
         return fallbackMatch;
     }

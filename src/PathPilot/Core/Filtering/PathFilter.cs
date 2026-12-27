@@ -21,6 +21,8 @@ public sealed class PathFilter
 
     private static readonly HashSet<string> ExcludedSegments = new(StringComparer.OrdinalIgnoreCase)
     {
+        "$recycle.bin",
+        "system volume information",
         ".git",
         ".svn",
         ".hg",
@@ -53,7 +55,7 @@ public sealed class PathFilter
         var norm = PathRecord.Normalize(trimmed);
         if (string.IsNullOrEmpty(norm)) return true;
 
-        // 仅允许标准本地盘符或 UNC 路径
+        // 仅允许标准本地盘符或有效 UNC 共享路径（至少 \\server\share）
         var isDrive = norm.Length >= 3 && char.IsLetter(norm[0]) && norm[1] == ':' && norm[2] == '\\';
         var isUnc = norm.StartsWith(@"\\", StringComparison.Ordinal);
         if (!isDrive && !isUnc) return true;
@@ -65,6 +67,7 @@ public sealed class PathFilter
         }
 
         var segments = PathRecord.SplitSegments(norm);
+        if (isUnc && segments.Length < 2) return true;
         if (segments.Length > MaxDepth) return true;
 
         for (var i = 1; i < segments.Length; i++)

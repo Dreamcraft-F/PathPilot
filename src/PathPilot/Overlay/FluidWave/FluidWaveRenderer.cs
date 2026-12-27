@@ -1,4 +1,5 @@
 using System.IO;
+using PathPilot.Core.Deletion;
 using PathPilot.Core.Models;
 using PathPilot.Platform;
 using SkiaSharp;
@@ -108,6 +109,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     private bool _draggingFile;
     private bool _mouseButtonDown;
     private float _edgeDwellSeconds;
+    private string _dragDropVerb = "移动";
 
     private string? _activeKey;
     private float _branchOpenAnim;
@@ -129,6 +131,8 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     public bool IsExpanded => _expandSpring.Val > 0.25f;
     public bool IsCursorInWaveArea { get; private set; }
     public bool WantsPointerCursor => _hoveredHit != null || _activeKey != null;
+    public bool IsHoveringMissingNode =>
+        _activeKey != null && _nodes.Any(n => n.Key == _activeKey && n.IsMissing);
     public bool HasActiveAnimation =>
         _ripples.Count > 0 ||
         _whisperAlpha > 0.01f ||
@@ -174,10 +178,23 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         _nodes = nodes;
         var maxScroll = Math.Max(0, _nodes.Count - VisibleSlots);
         _scrollSpring.Target = Math.Clamp(_scrollSpring.Target, 0f, maxScroll);
+
+        // 节点集刷新时立刻清除上一帧残留的悬停命中与命中盒，防止刚删除的支脉被误点/误删/误复制
+        _hoveredHit = null;
+        _activeHitRects.Clear();
+
         if (_activeKey != null && !_nodes.Any(n => n.Key == _activeKey))
         {
             _activeKey = null;
             _branchOpenAnim = 0f;
+        }
+
+        // 清理已不存在节点的视觉缓动状态，防止长期运行字典膨胀
+        if (_visuals.Count > _nodes.Count + 16)
+        {
+            var validKeys = new HashSet<string>(_nodes.Select(n => n.Key), StringComparer.Ordinal);
+            var staleKeys = _visuals.Keys.Where(k => !validKeys.Contains(k)).ToList();
+            foreach (var k in staleKeys) _visuals.Remove(k);
         }
     }
 
@@ -204,6 +221,11 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             }
         }
         _adaptiveInitialized = true;
+    }
+
+    public void SetDragDropVerb(string verb)
+    {
+        _dragDropVerb = string.IsNullOrWhiteSpace(verb) ? "移动" : verb;
     }
 
     public void UpdatePointer(float x, float y, bool insideWindow, bool draggingFile, bool mouseButtonDown)
@@ -269,20 +291,60 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         return node;
     }
 
+    public string? ResolveCopyTarget()
+    {
+        if (_hoveredHit != null && !string.IsNullOrWhiteSpace(_hoveredHit.TargetPath))
+            return _hoveredHit.TargetPath;
+
+        if (_activeKey != null)
+        {
+            var node = _nodes.FirstOrDefault(n => n.Key == _activeKey);
+            if (node != null) return node.RootPath;
+        }
+        return null;
+    }
+
+    public DeleteResolution ResolveDeleteTarget()
+    {
+        var activeNode = _activeKey != null
+            ? _nodes.FirstOrDefault(n => n.Key == _activeKey)
+            : null;
+        return DeleteTargetResolver.Resolve(
+            activeNode,
+            _hoveredHit?.Kind,
+            _hoveredHit?.TargetPath,
+            _hoveredHit?.Label);
+    }
+
     public string? HandleFileDrop(string[] filePaths)
     {
         if (filePaths.Length == 0) return null;
         var ratio = Dock == DockEdge.Bottom
             ? _mouseX / Math.Max(1f, _lastW)
             : _mouseY / Math.Max(1f, _lastH);
-        var dest = _hoveredHit?.TargetPath
-                   ?? _nodes.FirstOrDefault(n => n.Key == _activeKey)?.Branches.FirstOrDefault()?.FullPath
-                   ?? _nodes.FirstOrDefault()?.RootPath;
+
+        var activeNode = _activeKey != null
+            ? _nodes.FirstOrDefault(n => n.Key == _activeKey)
+            : null;
+        if (activeNode?.IsMissing == true) return null;
+
+        // 严格所见即所得：
+        // - 悬停在具体支脉或面包屑段上 -> 归档到该段目录；
+        // - 悬停在主节点（无论单节点还是聚合根 Notes）-> 归档到 node.RootPath，绝不偷塞进第一个子支脉；
+        // - 光标位于空白区无悬停目标 -> 返回 null 安全取消，绝不兜底乱移进第一条历史！
+        string? dest = null;
+        if (_hoveredHit != null && !string.IsNullOrWhiteSpace(_hoveredHit.TargetPath))
+        {
+            dest = _hoveredHit.TargetPath;
+        }
+        else if (activeNode != null)
+        {
+            dest = activeNode.RootPath;
+        }
+
         if (!string.IsNullOrEmpty(dest))
         {
             TriggerRipple(ratio, 1.6f);
-            var name = Path.GetFileName(filePaths[0]);
-            ShowWhisper($"已归档 {name} → {dest}");
         }
         return dest;
     }
@@ -326,9 +388,21 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
 
     public string? ConfirmSearchSelection()
     {
-        var node = _nodes.FirstOrDefault(n => n.Key == _activeKey) ?? _nodes.FirstOrDefault();
-        if (node == null) return null;
-        var path = node.Branches.FirstOrDefault()?.FullPath ?? node.RootPath;
+        string? path = null;
+        if (_hoveredHit != null && !string.IsNullOrWhiteSpace(_hoveredHit.TargetPath))
+        {
+            path = _hoveredHit.TargetPath;
+        }
+        else
+        {
+            var node = _nodes.FirstOrDefault(n => n.Key == _activeKey) ?? _nodes.FirstOrDefault();
+            if (node != null)
+            {
+                path = node.RootPath;
+            }
+        }
+
+        if (string.IsNullOrEmpty(path)) return null;
         TriggerRipple(0.5f, 1.3f);
         ShowWhisper($"→ {path}");
         ClearInteractionAfterJump();
@@ -978,7 +1052,8 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             vis.Y += (targetY - vis.Y) * lerp;
 
             var dimOthers = _activeKey != null && !isActive ? 0.36f : 1.0f;
-            var targetAlpha = Math.Min(1f, exp) * entry.EdgeFade * dimOthers;
+            var missingDim = entry.Node.IsMissing ? 0.56f : 1.0f;
+            var targetAlpha = Math.Min(1f, exp) * entry.EdgeFade * dimOthers * missingDim;
             vis.Alpha += (targetAlpha - vis.Alpha) * lerp;
             var alpha = Math.Clamp(vis.Alpha, 0f, 1f);
 
@@ -992,15 +1067,26 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             var dotCount = entry.Node.IsCluster ? Math.Min(3, entry.Node.Branches.Count) : 1;
             var dotColor = WithAlphaFactor(entry.Node.IsFavorite ? pal.Favorite : pal.Accent, alpha);
 
-            _reusePaint.Style = SKPaintStyle.Fill;
-            _reusePaint.Shader = null;
-            _reusePaint.Color = dotColor;
-            for (var d = 0; d < dotCount; d++)
+            if (entry.Node.IsMissing)
             {
-                var spread = (d - (dotCount - 1) * 0.5f) * 7.2f;
-                var dx = Dock == DockEdge.Bottom ? dotBaseX + spread : dotBaseX;
-                var dy = Dock == DockEdge.Bottom ? dotBaseY : dotBaseY + spread;
-                canvas.DrawCircle(dx, dy, isActive ? 2.8f : 1.95f, _reusePaint);
+                // 失效收藏用极克制空心圆环表达，一眼区分有效路径与已移动/删除路径
+                _reuseStrokePaint.Shader = null;
+                _reuseStrokePaint.Color = dotColor;
+                _reuseStrokePaint.StrokeWidth = 1.1f;
+                canvas.DrawCircle(dotBaseX, dotBaseY, 2.6f, _reuseStrokePaint);
+            }
+            else
+            {
+                _reusePaint.Style = SKPaintStyle.Fill;
+                _reusePaint.Shader = null;
+                _reusePaint.Color = dotColor;
+                for (var d = 0; d < dotCount; d++)
+                {
+                    var spread = (d - (dotCount - 1) * 0.5f) * 7.2f;
+                    var dx = Dock == DockEdge.Bottom ? dotBaseX + spread : dotBaseX;
+                    var dy = Dock == DockEdge.Bottom ? dotBaseY : dotBaseY + spread;
+                    canvas.DrawCircle(dx, dy, isActive ? 2.8f : 1.95f, _reusePaint);
+                }
             }
 
             var font = isActive ? _fontMainActive : _fontMainRegular;
@@ -1058,7 +1144,10 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             }
             else
             {
-                DrawClickableSegments(canvas, node.RootParts, anchorX, baseY - 14f + (1f - a) * 8f, pal, a, SKTextAlign.Center, false, width);
+                // 与左右停靠保持一致：单节点上方仅绘制上游父目录面包屑，末级目录本身由下方主节点承载，避免按 Delete 被误判为上游路径
+                var parentParts = node.RootParts.Length > 1 ? node.RootParts[..^1] : Array.Empty<string>();
+                if (parentParts.Length > 0)
+                    DrawClickableSegments(canvas, parentParts, anchorX, baseY - 14f + (1f - a) * 8f, pal, a, SKTextAlign.Center, false, width);
             }
         }
         else if (Dock == DockEdge.Right)
@@ -1138,6 +1227,36 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                 if (parentParts.Length > 0)
                     DrawClickableSegments(canvas, parentParts, stemStartX + 10f - (1f - a) * 8f, vis.Y, pal, a, SKTextAlign.Left, false, width, leadingSep: true);
             }
+        }
+
+        // 失效收藏轻提示（无弹窗）
+        if (node.IsMissing)
+        {
+            var hintX = Dock switch
+            {
+                DockEdge.Right => Math.Max(140f, vis.X - 18f),
+                DockEdge.Left => Math.Min(width - 140f, vis.X + 18f),
+                _ => Math.Clamp(vis.X, 140f, width - 140f)
+            };
+            var hintY = Dock == DockEdge.Bottom ? vis.Y - 42f : vis.Y + 22f;
+            var hintAlign = Dock switch { DockEdge.Right => SKTextAlign.Right, DockEdge.Left => SKTextAlign.Left, _ => SKTextAlign.Center };
+            DrawTextAligned(canvas, "目录已移动或不存在 · 按 Delete 移除", hintX, hintY, _fontCrumb, WithAlphaFactor(pal.Muted, a * 0.85f), hintAlign);
+        }
+
+        // 拖放文件所见即所得提示（松手移动 / 松手复制 → 目标目录）
+        if (_draggingFile && !node.IsMissing)
+        {
+            var destLabel = _hoveredHit?.Label ?? node.Label;
+            var dropText = $"松手{_dragDropVerb} → {destLabel}";
+            var dx = Dock switch
+            {
+                DockEdge.Right => Math.Max(130f, vis.X - 14f),
+                DockEdge.Left => Math.Min(width - 130f, vis.X + 14f),
+                _ => Math.Clamp(vis.X, 130f, width - 130f)
+            };
+            var dy = Dock == DockEdge.Bottom ? Math.Max(22f, vis.Y - 46f) : Math.Max(26f, vis.Y - 42f);
+            var dAlign = Dock switch { DockEdge.Right => SKTextAlign.Right, DockEdge.Left => SKTextAlign.Left, _ => SKTextAlign.Center };
+            DrawTextAligned(canvas, dropText, dx, dy, _fontCrumb, WithAlphaFactor(pal.Favorite, a), dAlign);
         }
     }
 

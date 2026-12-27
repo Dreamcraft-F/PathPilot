@@ -17,39 +17,66 @@ public sealed class PathRecord
 
     public static string Normalize(string rawPath)
     {
-        if (string.IsNullOrWhiteSpace(rawPath)) return string.Empty;
-        var p = rawPath.Trim().Replace('/', '\\');
-        while (p.Contains("\\\\") && !p.StartsWith("\\\\"))
-        {
-            p = p.Replace("\\\\", "\\");
-        }
-
-        // 保留盘符根目录尾随 '\'（例如 "d:\"），避免退化为 "d:"
-        if (p.Length == 2 && p[1] == ':')
-        {
-            return (p + "\\").ToLowerInvariant();
-        }
-        if (p.Length == 3 && p[1] == ':' && p[2] == '\\')
-        {
-            return p.ToLowerInvariant();
-        }
-
-        return p.TrimEnd('\\').ToLowerInvariant();
+        var cleaned = CollapseSlashes(rawPath);
+        return cleaned.ToLowerInvariant();
     }
 
     public static string CleanDisplay(string rawPath)
     {
+        var cleaned = CollapseSlashes(rawPath);
+        if (cleaned.Length == 3 && cleaned[1] == ':' && cleaned[2] == '\\')
+        {
+            return char.ToUpperInvariant(cleaned[0]) + ":\\";
+        }
+        return cleaned;
+    }
+
+    private static string CollapseSlashes(string rawPath)
+    {
         if (string.IsNullOrWhiteSpace(rawPath)) return string.Empty;
         var p = rawPath.Trim().Replace('/', '\\');
-        if (p.Length == 2 && p[1] == ':') return p.ToUpperInvariant() + "\\";
-        if (p.Length == 3 && p[1] == ':' && p[2] == '\\') return p.ToUpperInvariant();
+
+        // UNC 路径（\\server\share\...）：严格保留前导 "\\" 并折叠内部多余反斜杠
+        if (p.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            var rest = p[2..];
+            while (rest.Contains(@"\\", StringComparison.Ordinal))
+            {
+                rest = rest.Replace(@"\\", @"\", StringComparison.Ordinal);
+            }
+            rest = rest.Trim('\\');
+            return string.IsNullOrEmpty(rest) ? string.Empty : @"\\" + rest;
+        }
+
+        while (p.Contains(@"\\", StringComparison.Ordinal))
+        {
+            p = p.Replace(@"\\", @"\", StringComparison.Ordinal);
+        }
+
+        // 保留盘符根目录尾随 '\'（例如 "D:\"），避免退化为 "D:"
+        if (p.Length == 2 && p[1] == ':')
+        {
+            return p + "\\";
+        }
+        if (p.Length == 3 && p[1] == ':' && p[2] == '\\')
+        {
+            return p;
+        }
+
         return p.TrimEnd('\\');
     }
 
     public static string[] SplitSegments(string path)
     {
-        return path.Replace('/', '\\')
-            .Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        if (string.IsNullOrWhiteSpace(path)) return Array.Empty<string>();
+        var cleaned = path.Trim().Replace('/', '\\');
+        var isUnc = cleaned.StartsWith(@"\\", StringComparison.Ordinal);
+        var parts = cleaned.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        if (isUnc && parts.Length > 0)
+        {
+            parts[0] = @"\\" + parts[0];
+        }
+        return parts;
     }
 
     public static string JoinSegments(IReadOnlyList<string> parts, int count = -1)
