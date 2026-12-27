@@ -1,0 +1,323 @@
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using PathPilot.Core.Models;
+
+namespace PathPilot.Platform;
+
+/// <summary>
+/// 专用 STA 线程上的 Shell COM 互操作工具：
+/// - 彻底解决子线程未初始化 COM STA 套间导致的静默失败（v1 踩坑 #6）；
+/// - 精准支持 Windows 11 多标签资源管理器：通过 FindWindowEx(..., "ShellTabWindowClass")
+///   与 IServiceProvider -> IShellBrowser.GetWindow 匹配当前真正激活的标签页（v1 踩坑 #4）。
+/// </summary>
+public sealed class ShellInterop : IDisposable
+{
+    private static readonly Guid SID_STopLevelBrowser = new("4C96BE40-915C-11CF-99D3-00AA004AE837");
+    private static readonly Guid IID_IShellBrowser = new("000214E2-0000-0000-C000-000000000046");
+
+    [ComImport]
+    [Guid("6D5140C1-7436-11CE-8034-00AA006009FA")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IServiceProvider
+    {
+        [PreserveSig]
+        int QueryService(ref Guid guidService, ref Guid riid, out IntPtr ppvObject);
+    }
+
+    [ComImport]
+    [Guid("000214E2-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellBrowser
+    {
+        [PreserveSig]
+        int GetWindow(out IntPtr phwnd);
+    }
+
+    private readonly BlockingCollection<Action> _queue = new();
+    private readonly Thread _staThread;
+    private dynamic? _shellApp;
+    private bool _disposed;
+
+    public ShellInterop()
+    {
+        _staThread = new Thread(RunLoop)
+        {
+            IsBackground = true,
+            Name = "PathPilot.ShellCOM.STA"
+        };
+        _staThread.SetApartmentState(ApartmentState.STA);
+        _staThread.Start();
+    }
+
+    private void RunLoop()
+    {
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("Shell.Application");
+            if (shellType != null)
+            {
+                _shellApp = Activator.CreateInstance(shellType);
+            }
+        }
+        catch
+        {
+            _shellApp = null;
+        }
+
+        foreach (var work in _queue.GetConsumingEnumerable())
+        {
+            try
+            {
+                work();
+            }
+            catch
+            {
+                // 隔离单次 COM 异常，保持 STA 工作线程长期稳定
+            }
+        }
+
+        if (_shellApp != null)
+        {
+            try { Marshal.ReleaseComObject(_shellApp); } catch { }
+            _shellApp = null;
+        }
+    }
+
+    public Task<T> RunOnStaAsync<T>(Func<T> func)
+    {
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (_disposed)
+        {
+            tcs.TrySetResult(default!);
+            return tcs.Task;
+        }
+
+        try
+        {
+            _queue.Add(() =>
+            {
+                try { tcs.TrySetResult(func()); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            });
+        }
+        catch
+        {
+            tcs.TrySetResult(default!);
+        }
+
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// 获取指定 CabinetWClass 资源管理器窗口中「当前激活标签页」的真实本地路径。
+    /// </summary>
+    public Task<string?> GetActiveExplorerTabPathAsync(IntPtr explorerHwnd)
+    {
+        return RunOnStaAsync(() => GetActiveExplorerTabPathInternal(explorerHwnd));
+    }
+
+    /// <summary>
+    /// 扫描当前所有已打开的资源管理器窗口/标签页路径（首次启动空库时无感初始化）。
+    /// </summary>
+    public Task<List<string>> GetAllOpenExplorerPathsAsync()
+    {
+        return RunOnStaAsync(() =>
+        {
+            var paths = new List<string>();
+            if (_shellApp == null) return paths;
+            try
+            {
+                dynamic windows = _shellApp.Windows();
+                int count = windows.Count;
+                for (var i = 0; i < count; i++)
+                {
+                    object? item = null;
+                    try
+                    {
+                        item = windows.Item(i);
+                        if (item == null) continue;
+                        var p = ExtractLocalPath(item);
+                        if (!string.IsNullOrEmpty(p)) paths.Add(p);
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (item != null && Marshal.IsComObject(item))
+                        {
+                            try { Marshal.ReleaseComObject(item); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return paths;
+        });
+    }
+
+    /// <summary>
+    /// 查找是否已有打开目标路径的资源管理器窗口，有则恢复并激活到前台，返回 true。
+    /// </summary>
+    public Task<bool> TryActivateExistingExplorerAsync(string targetPath)
+    {
+        var targetNorm = PathRecord.Normalize(targetPath);
+        return RunOnStaAsync(() =>
+        {
+            var shell = _shellApp;
+            if (shell == null || string.IsNullOrEmpty(targetNorm)) return false;
+            try
+            {
+                dynamic windows = shell.Windows();
+                int count = windows.Count;
+                for (var i = 0; i < count; i++)
+                {
+                    object? item = null;
+                    try
+                    {
+                        item = windows.Item(i);
+                        if (item == null) continue;
+                        var p = ExtractLocalPath(item);
+                        if (string.IsNullOrEmpty(p)) continue;
+
+                        if (PathRecord.Normalize(p) == targetNorm)
+                        {
+                            var hwnd = new IntPtr((long)((dynamic)item).HWND);
+                            if (hwnd != IntPtr.Zero)
+                            {
+                                if (NativeMethods.IsIconic(hwnd))
+                                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+                                NativeMethods.SetForegroundWindow(hwnd);
+                                return true;
+                            }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (item != null && Marshal.IsComObject(item))
+                        {
+                            try { Marshal.ReleaseComObject(item); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        });
+    }
+
+    private string? GetActiveExplorerTabPathInternal(IntPtr explorerHwnd)
+    {
+        var shell = _shellApp;
+        if (shell == null || explorerHwnd == IntPtr.Zero) return null;
+
+        // Windows 11 多标签资源管理器：第一个 ShellTabWindowClass 子窗口即当前激活标签页
+        var activeTabHwnd = NativeMethods.FindWindowEx(explorerHwnd, IntPtr.Zero, "ShellTabWindowClass", null);
+        string? fallbackMatch = null;
+
+        try
+        {
+            dynamic windows = shell.Windows();
+            int count = windows.Count;
+            for (var i = 0; i < count; i++)
+            {
+                object? item = null;
+                try
+                {
+                    item = windows.Item(i);
+                    if (item == null) continue;
+
+                    var winHwnd = new IntPtr((long)((dynamic)item).HWND);
+                    if (winHwnd != explorerHwnd) continue;
+
+                    var localPath = ExtractLocalPath(item);
+                    if (string.IsNullOrEmpty(localPath)) continue;
+
+                    // 无多标签（Win10 或单标签）时直接命中
+                    if (activeTabHwnd == IntPtr.Zero)
+                    {
+                        return localPath;
+                    }
+
+                    // Win11 多标签精准匹配：通过 IServiceProvider -> IShellBrowser.GetWindow 比对标签句柄
+                    if (TryGetTabWindowHandle(item, out var itemTabHwnd) && itemTabHwnd == activeTabHwnd)
+                    {
+                        return localPath;
+                    }
+
+                    fallbackMatch ??= localPath;
+                }
+                catch { }
+                finally
+                {
+                    if (item != null && Marshal.IsComObject(item))
+                    {
+                        try { Marshal.ReleaseComObject(item); } catch { }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        return fallbackMatch;
+    }
+
+    private static bool TryGetTabWindowHandle(object shellWindow, out IntPtr tabHwnd)
+    {
+        tabHwnd = IntPtr.Zero;
+        if (shellWindow is not IServiceProvider sp) return false;
+
+        var sid = SID_STopLevelBrowser;
+        var iid = IID_IShellBrowser;
+        var hr = sp.QueryService(ref sid, ref iid, out var browserPtr);
+        if (hr != 0 || browserPtr == IntPtr.Zero) return false;
+
+        try
+        {
+            var browser = (IShellBrowser)Marshal.GetObjectForIUnknown(browserPtr);
+            return browser.GetWindow(out tabHwnd) == 0 && tabHwnd != IntPtr.Zero;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            Marshal.Release(browserPtr);
+        }
+    }
+
+    private static string? ExtractLocalPath(object shellWindow)
+    {
+        string? url = ((dynamic)shellWindow).LocationURL as string;
+        if (string.IsNullOrWhiteSpace(url)) return null;
+
+        if (url.StartsWith("file:///", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                return new Uri(url).LocalPath;
+            }
+            catch
+            {
+                return Uri.UnescapeDataString(url[8..]).Replace('/', '\\');
+            }
+        }
+
+        // 网络共享路径 (file://server/share)
+        if (url.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            try { return new Uri(url).LocalPath; } catch { }
+        }
+
+        return null;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _queue.CompleteAdding();
+        try { _staThread.Join(1000); } catch { }
+        _queue.Dispose();
+    }
+}
