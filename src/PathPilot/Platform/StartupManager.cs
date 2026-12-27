@@ -53,6 +53,21 @@ public sealed class StartupManager
         return new AutostartStatus(AutostartMode.None, null);
     }
 
+    public static bool IsRunningFromTempDirectory(string exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath)) return false;
+        try
+        {
+            var full = Path.GetFullPath(exePath).TrimEnd('\\', '/');
+            var temp = Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\', '/');
+            return full.StartsWith(temp + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public AutostartOperationResult EnableFastOrFallback(string exePath)
     {
         var fullExe = Path.GetFullPath(exePath);

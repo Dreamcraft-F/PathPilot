@@ -96,9 +96,57 @@ pause
 
 [System.IO.File]::WriteAllText((Join-Path $outDir "uninstall.bat"), $uninstallBat, [System.Text.UTF8Encoding]::new($false))
 
+# 生成面向用户的极简使用说明
+$guideTxt = @'
+PathPilot v2.0 绿色便携版 · 使用说明
+====================================
+
+1. 安装与运行
+   - 请将整个 PathPilot 文件夹解压到任意固定目录（如 D:\Tools\PathPilot\），切勿直接在压缩包预览内双击运行。
+   - 双击 PathPilot.exe 启动，屏幕右侧边缘即出现呼吸光波；右键系统托盘图标可勾选「开机自动启动」。
+   - 所有历史记录与偏好设置保存在同级 data\ 目录中，不污染系统盘 AppData。
+
+2. 常用交互手势（零焦点抢占）
+   - 唤醒光波：鼠标轻触屏幕停靠边缘，或拖拽文件靠近屏幕边缘
+   - 打开目录：左键点击任意主节点 / 左侧支脉某段 / 上方面包屑某段
+   - 收藏/取消：右键点击主节点
+   - 复制路径：鼠标中键点击，或在光波展开悬停时按 Ctrl + C
+   - 移除记录：光波内悬停在节点或支脉段上按 Delete（上游面包屑受保护防误删）
+   - 盲打搜索：展开光波后直接打英文或中文拼音（如 sjms、notes sjms、docs/design）
+   - 终端直达：悬停目录直接输入 wt / pwsh / powershell / cmd + Enter；
+               末尾加 ! 或空格 admin 即管理员权限（如 pwsh!、cmd!）；
+               支持搜索组合如 sjms >pwsh!
+   - 拖放归档：拖文件到光波边缘松手即移动/复制（按住 Ctrl 复制，Shift 移动）
+
+3. 升级与彻底卸载
+   - 保留数据升级：将新版 PathPilot.exe 与 dll 覆盖进本目录，保留 data\ 即可。
+   - 零残留卸载：双击同级 uninstall.bat（或在托盘「历史与数据管理」中选择卸载清理），
+     清除自启项与 data\ 后直接删除整个文件夹即可。
+'@
+[System.IO.File]::WriteAllText((Join-Path $outDir "使用说明.txt"), $guideTxt, [System.Text.UTF8Encoding]::new($false))
+
+# 自动打包标准分发 ZIP（严格排除开发期可能残留的 data\ 目录，包含顶层 PathPilot\ 文件夹）
+$distRoot = Join-Path $repoRoot "dist"
+$zipName  = if ($SelfContained) { "PathPilot-v2.0.0-win-x64-standalone.zip" } else { "PathPilot-v2.0.0-win-x64.zip" }
+$zipPath  = Join-Path $distRoot $zipName
+$stageDir = Join-Path $env:TEMP ("PathPilot_Stage_" + [Guid]::NewGuid().ToString("N"))
+$stageApp = Join-Path $stageDir "PathPilot"
+
+try {
+    New-Item -ItemType Directory -Path $stageApp -Force | Out-Null
+    Get-ChildItem -Path $outDir -File | Copy-Item -Destination $stageApp -Force
+    if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+    Compress-Archive -Path $stageApp -DestinationPath $zipPath -CompressionLevel Optimal
+}
+finally {
+    if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 $exeInfo = Get-Item (Join-Path $outDir "PathPilot.exe")
+$zipInfo = Get-Item $zipPath
 $totalBytes = (Get-ChildItem -Path $outDir -File | Measure-Object -Property Length -Sum).Sum
 Write-Host ""
 Write-Host "构建完成！绿色便携目录: $outDir" -ForegroundColor Green
 Write-Host ("PathPilot.exe 大小: {0:N2} MB | 便携目录总大小: {1:N2} MB" -f ($exeInfo.Length / 1MB), ($totalBytes / 1MB)) -ForegroundColor Green
+Write-Host ("分发压缩包: {0} ({1:N2} MB，不含 data\)" -f $zipPath, ($zipInfo.Length / 1MB)) -ForegroundColor Cyan
 Write-Host "提示：所有历史与配置保存在同级 data\ 目录，升级时只需覆盖 exe 保留 data\ 即可。" -ForegroundColor DarkGray

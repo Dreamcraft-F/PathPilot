@@ -541,4 +541,12 @@ public sealed class M3IndependentQaTests : IDisposable
         renderer.Render(surf.Canvas, w, h);
         Assert.Equal(deepPath, renderer.ResolveCopyTarget());
     }
+
+    [Fact]
+    public void StartupManager_IsRunningFromTempDirectory_DetectsZipPreviewTempPath()
+    {
+        var tempExe = Path.Combine(Path.GetTempPath(), "Rar$EXa1234.5678", "PathPilot.exe");
+        Assert.True(StartupManager.IsRunningFromTempDirectory(tempExe));
+        Assert.False(StartupManager.IsRunningFromTempDirectory(@"D:\Tools\PathPilot\PathPilot.exe"));
+    }
 }

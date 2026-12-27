@@ -456,12 +456,7 @@ public partial class App : System.Windows.Application
         dropMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { dropMove, dropCopy });
 
         var privacyItem = new WinForms.ToolStripMenuItem("隐私模式（暂停无感记录）", null, (_, _) => TogglePrivacyMode());
-
-        var autostartMenu = new WinForms.ToolStripMenuItem("开机自动启动");
-        var autostartFast = new WinForms.ToolStripMenuItem("极速抢跑自启（零延迟，需一次 UAC）", null, (_, _) => ToggleAutostart(fastMode: true));
-        var autostartReg = new WinForms.ToolStripMenuItem("普通注册表自启（免管理员）", null, (_, _) => ToggleAutostart(fastMode: false));
-        var autostartOff = new WinForms.ToolStripMenuItem("关闭开机自启", null, (_, _) => DisableAutostart());
-        autostartMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { autostartFast, autostartReg, autostartOff });
+        var autostartItem = new WinForms.ToolStripMenuItem("开机自动启动", null, (_, _) => ToggleAutostartSingle());
 
         var dataMenu = new WinForms.ToolStripMenuItem("历史与数据管理");
         dataMenu.DropDownItems.Add("立即导入当前打开的文件夹", null, async (_, _) => await ImportOpenExplorerNowAsync());
@@ -492,10 +487,7 @@ public partial class App : System.Windows.Application
             privacyItem.Checked = _settings.PrivacyMode;
 
             // 使用后台缓存的自启状态，绝不在 UI 线程 menu.Opening 中同步拉起 schtasks.exe 造成右键卡顿
-            var autoStatus = _cachedAutostartStatus;
-            autostartFast.Checked = autoStatus.Mode == AutostartMode.FastLogonTask;
-            autostartReg.Checked = autoStatus.Mode == AutostartMode.RegistryRun;
-            autostartOff.Checked = autoStatus.Mode == AutostartMode.None;
+            autostartItem.Checked = _cachedAutostartStatus.IsEnabled;
             _ = Task.Run(() => _cachedAutostartStatus = _startupManager.GetStatus());
         };
 
@@ -505,7 +497,7 @@ public partial class App : System.Windows.Application
         menu.Items.Add(branchMenu);
         menu.Items.Add(dropMenu);
         menu.Items.Add(new WinForms.ToolStripSeparator());
-        menu.Items.Add(autostartMenu);
+        menu.Items.Add(autostartItem);
         menu.Items.Add(privacyItem);
         menu.Items.Add(dataMenu);
         menu.Items.Add(new WinForms.ToolStripSeparator());
@@ -618,21 +610,28 @@ public partial class App : System.Windows.Application
         _renderer?.ShowWhisper($"已清空 {removed} 条非收藏历史");
     }
 
-    private async void ToggleAutostart(bool fastMode)
+    private async void ToggleAutostartSingle()
     {
-        var exe = AppDataPaths.GetExecutablePath();
-        var res = await Task.Run(() => fastMode
-            ? _startupManager.EnableFastOrFallback(exe)
-            : _startupManager.EnableRegistryAutostart(exe));
-        _cachedAutostartStatus = await Task.Run(() => _startupManager.GetStatus());
-        await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(res.Message));
-    }
+        var currentlyEnabled = _cachedAutostartStatus.IsEnabled;
+        if (currentlyEnabled)
+        {
+            var res = await Task.Run(() => _startupManager.DisableAll(allowUacForTask: true));
+            _cachedAutostartStatus = await Task.Run(() => _startupManager.GetStatus());
+            await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(res.Message));
+            return;
+        }
 
-    private async void DisableAutostart()
-    {
-        var res = await Task.Run(() => _startupManager.DisableAll(allowUacForTask: true));
+        var exe = AppDataPaths.GetExecutablePath();
+        if (StartupManager.IsRunningFromTempDirectory(exe))
+        {
+            _renderer?.ShowWhisper("请先将压缩包解压到固定目录，再开启开机自启");
+            return;
+        }
+
+        // 默认自动优先尝试零延迟极速自启，若取消 UAC 则静默回退免管理员自启，无需用户理解底层机制
+        var enableRes = await Task.Run(() => _startupManager.EnableFastOrFallback(exe));
         _cachedAutostartStatus = await Task.Run(() => _startupManager.GetStatus());
-        await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(res.Message));
+        await Dispatcher.InvokeAsync(() => _renderer?.ShowWhisper(enableRes.Message));
     }
 
     private static void OpenPortableDataDirectory()
