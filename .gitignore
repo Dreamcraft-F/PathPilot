@@ -30,6 +30,9 @@ website/.vite/
 logs/
 data/
 
+# Local promotion / marketing drafts (keep public repo focused on code & docs)
+marketing/
+
 # OS
 Thumbs.db
 Desktop.ini
