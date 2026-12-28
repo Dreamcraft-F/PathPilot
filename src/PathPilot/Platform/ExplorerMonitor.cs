@@ -13,11 +13,15 @@ public sealed class ExplorerMonitor : IDisposable
     private readonly ShellInterop _shell;
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _debounceTimer;
+    private readonly DispatcherTimer _liveRefreshTimer;
     private readonly NativeMethods.WinEventDelegate _winEventDelegate;
+    private readonly HashSet<IntPtr> _knownExplorerHwnds = new();
 
     private IntPtr _hookForeground = IntPtr.Zero;
     private IntPtr _hookNameChange = IntPtr.Zero;
     private IntPtr _hookFocus = IntPtr.Zero;
+    private IntPtr _hookCreate = IntPtr.Zero;
+    private IntPtr _hookDestroy = IntPtr.Zero;
     private IntPtr _pendingExplorerHwnd = IntPtr.Zero;
     private bool _isRunning;
     private bool _isPaused;
@@ -26,6 +30,11 @@ public sealed class ExplorerMonitor : IDisposable
     /// 资源管理器位置发生变化（path 为 null 表示离开了资源管理器窗口）。
     /// </summary>
     public event Action<string?, IntPtr>? ExplorerLocationChanged;
+
+    /// <summary>
+    /// 在场资源管理器窗口集合可能发生变化（新开/关闭/导航切换），供模块 B 事件驱动刷新（零空轮询）。
+    /// </summary>
+    public event Action? LiveWindowsChanged;
 
     public ExplorerMonitor(ShellInterop shell, Dispatcher dispatcher)
     {
@@ -38,6 +47,20 @@ public sealed class ExplorerMonitor : IDisposable
             Interval = TimeSpan.FromMilliseconds(120)
         };
         _debounceTimer.Tick += OnDebounceTick;
+
+        _liveRefreshTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(220)
+        };
+        _liveRefreshTimer.Tick += OnLiveRefreshTick;
+    }
+
+    public void RegisterKnownExplorerHwnds(IEnumerable<IntPtr> hwnds)
+    {
+        foreach (var h in hwnds)
+        {
+            if (h != IntPtr.Zero) _knownExplorerHwnds.Add(h);
+        }
     }
 
     public bool IsPaused
@@ -79,6 +102,16 @@ public sealed class ExplorerMonitor : IDisposable
             NativeMethods.EVENT_OBJECT_FOCUS,
             IntPtr.Zero, _winEventDelegate, 0, 0, flags);
 
+        _hookCreate = NativeMethods.SetWinEventHook(
+            NativeMethods.EVENT_OBJECT_CREATE,
+            NativeMethods.EVENT_OBJECT_CREATE,
+            IntPtr.Zero, _winEventDelegate, 0, 0, flags);
+
+        _hookDestroy = NativeMethods.SetWinEventHook(
+            NativeMethods.EVENT_OBJECT_DESTROY,
+            NativeMethods.EVENT_OBJECT_DESTROY,
+            IntPtr.Zero, _winEventDelegate, 0, 0, flags);
+
         CheckCurrentForeground();
     }
 
@@ -91,14 +124,40 @@ public sealed class ExplorerMonitor : IDisposable
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (_isPaused || hwnd == IntPtr.Zero) return;
+        if (hwnd == IntPtr.Zero) return;
+
+        // 顶层窗口创建/销毁：严格过滤仅 CabinetWClass（或已知资源管理器句柄），零干扰其他应用弹窗
+        if (eventType == NativeMethods.EVENT_OBJECT_CREATE)
+        {
+            if (idObject == NativeMethods.OBJID_WINDOW && idChild == 0 &&
+                NativeMethods.GetWindowClassName(hwnd) == "CabinetWClass")
+            {
+                _knownExplorerHwnds.Add(hwnd);
+                ScheduleLiveRefresh();
+            }
+            return;
+        }
+
+        if (eventType == NativeMethods.EVENT_OBJECT_DESTROY)
+        {
+            if (idObject == NativeMethods.OBJID_WINDOW && idChild == 0 &&
+                _knownExplorerHwnds.Remove(hwnd))
+            {
+                ScheduleLiveRefresh();
+            }
+            return;
+        }
+
+        if (_isPaused) return;
 
         if (eventType == NativeMethods.EVENT_SYSTEM_FOREGROUND)
         {
             var cls = NativeMethods.GetWindowClassName(hwnd);
             if (cls == "CabinetWClass")
             {
+                _knownExplorerHwnds.Add(hwnd);
                 ScheduleResolve(hwnd);
+                ScheduleLiveRefresh();
             }
             else
             {
@@ -118,8 +177,25 @@ public sealed class ExplorerMonitor : IDisposable
 
         if (NativeMethods.GetWindowClassName(fg) == "CabinetWClass")
         {
+            _knownExplorerHwnds.Add(fg);
             ScheduleResolve(fg);
+            if (eventType == NativeMethods.EVENT_OBJECT_NAMECHANGE)
+            {
+                ScheduleLiveRefresh();
+            }
         }
+    }
+
+    private void ScheduleLiveRefresh()
+    {
+        _liveRefreshTimer.Stop();
+        _liveRefreshTimer.Start();
+    }
+
+    private void OnLiveRefreshTick(object? sender, EventArgs e)
+    {
+        _liveRefreshTimer.Stop();
+        LiveWindowsChanged?.Invoke();
     }
 
     private void CheckCurrentForeground()
@@ -159,8 +235,11 @@ public sealed class ExplorerMonitor : IDisposable
     {
         _isRunning = false;
         _debounceTimer.Stop();
+        _liveRefreshTimer.Stop();
         if (_hookForeground != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_hookForeground); _hookForeground = IntPtr.Zero; }
         if (_hookNameChange != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_hookNameChange); _hookNameChange = IntPtr.Zero; }
         if (_hookFocus != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_hookFocus); _hookFocus = IntPtr.Zero; }
+        if (_hookCreate != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_hookCreate); _hookCreate = IntPtr.Zero; }
+        if (_hookDestroy != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_hookDestroy); _hookDestroy = IntPtr.Zero; }
     }
 }

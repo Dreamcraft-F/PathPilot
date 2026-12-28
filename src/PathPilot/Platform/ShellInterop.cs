@@ -165,6 +165,201 @@ public sealed class ShellInterop : IDisposable
     }
 
     /// <summary>
+    /// 枚举当前所有在场的文件资源管理器窗口（按顶层 CabinetWClass 窗口去重，多标签页精准取当前激活标签目录）。
+    /// 严格只返回拥有真实文件系统目录路径的窗口（跳过「此电脑 / 主页 / 回收站」等虚拟视图）。
+    /// </summary>
+    public Task<List<(IntPtr Hwnd, string Path)>> GetLiveExplorerWindowsAsync()
+    {
+        return RunOnStaAsync(() =>
+        {
+            var result = new List<(IntPtr Hwnd, string Path)>();
+            if (_shellApp == null) return result;
+
+            var orderedHwnds = new List<IntPtr>();
+            var activePathByHwnd = new Dictionary<IntPtr, string?>();
+            var fallbackPathByHwnd = new Dictionary<IntPtr, string>();
+            var activeTabByHwnd = new Dictionary<IntPtr, IntPtr>();
+
+            object? windowsObj = null;
+            try
+            {
+                windowsObj = _shellApp.Windows();
+                if (windowsObj == null) return result;
+                dynamic windows = windowsObj;
+                int count = windows.Count;
+                for (var i = 0; i < count; i++)
+                {
+                    object? item = null;
+                    try
+                    {
+                        item = windows.Item(i);
+                        if (item == null) continue;
+
+                        var hwnd = new IntPtr((long)((dynamic)item).HWND);
+                        if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) continue;
+                        if (NativeMethods.GetWindowClassName(hwnd) != "CabinetWClass") continue;
+
+                        if (!activeTabByHwnd.TryGetValue(hwnd, out var activeTabHwnd))
+                        {
+                            activeTabHwnd = NativeMethods.FindWindowEx(hwnd, IntPtr.Zero, "ShellTabWindowClass", null);
+                            activeTabByHwnd[hwnd] = activeTabHwnd;
+                            orderedHwnds.Add(hwnd);
+                        }
+
+                        var localPath = ExtractLocalPath(item);
+                        if (activeTabHwnd != IntPtr.Zero)
+                        {
+                            if (TryGetTabWindowHandle(item, out var itemTabHwnd) && itemTabHwnd == activeTabHwnd)
+                            {
+                                activePathByHwnd[hwnd] = localPath;
+                            }
+                            else if (!string.IsNullOrEmpty(localPath) && !fallbackPathByHwnd.ContainsKey(hwnd))
+                            {
+                                fallbackPathByHwnd[hwnd] = localPath;
+                            }
+                        }
+                        else if (!string.IsNullOrEmpty(localPath) && !activePathByHwnd.ContainsKey(hwnd))
+                        {
+                            activePathByHwnd[hwnd] = localPath;
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (item != null && Marshal.IsComObject(item))
+                        {
+                            try { Marshal.ReleaseComObject(item); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (windowsObj != null && Marshal.IsComObject(windowsObj))
+                {
+                    try { Marshal.ReleaseComObject(windowsObj); } catch { }
+                }
+            }
+
+            foreach (var hwnd in orderedHwnds)
+            {
+                if (activePathByHwnd.TryGetValue(hwnd, out var activePath))
+                {
+                    if (!string.IsNullOrEmpty(activePath))
+                    {
+                        result.Add((hwnd, activePath));
+                    }
+                }
+                else if (fallbackPathByHwnd.TryGetValue(hwnd, out var fbPath) && !string.IsNullOrEmpty(fbPath))
+                {
+                    result.Add((hwnd, fbPath));
+                }
+            }
+
+            return result;
+        });
+    }
+
+    public static bool ActivateExplorerWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) return false;
+        if (NativeMethods.IsIconic(hwnd))
+        {
+            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+        }
+        NativeMethods.BringWindowToTop(hwnd);
+        return NativeMethods.SetForegroundWindow(hwnd);
+    }
+
+    public static bool CloseExplorerWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) return false;
+        return NativeMethods.PostMessage(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    /// <summary>
+    /// 将两个资源管理器窗口在所在显示器的工作区内严丝合缝左右 50% / 50% 并排（含 Win11 DWM 隐形边框补偿）。
+    /// </summary>
+    public static bool TileExplorerWindowsSideBySide(IntPtr leftHwnd, IntPtr rightHwnd)
+    {
+        if (leftHwnd == IntPtr.Zero || rightHwnd == IntPtr.Zero || leftHwnd == rightHwnd) return false;
+        if (!NativeMethods.IsWindow(leftHwnd) || !NativeMethods.IsWindow(rightHwnd)) return false;
+
+        var monitor = NativeMethods.MonitorFromWindow(leftHwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+        if (monitor == IntPtr.Zero || !NativeMethods.GetMonitorInfo(monitor, ref mi))
+        {
+            return false;
+        }
+
+        var work = mi.rcWork;
+        var workW = work.Right - work.Left;
+        var workH = work.Bottom - work.Top;
+        if (workW <= 100 || workH <= 100) return false;
+
+        var halfW = workW / 2;
+        var leftRect = new NativeMethods.RECT
+        {
+            Left = work.Left,
+            Top = work.Top,
+            Right = work.Left + halfW,
+            Bottom = work.Bottom
+        };
+        var rightRect = new NativeMethods.RECT
+        {
+            Left = work.Left + halfW,
+            Top = work.Top,
+            Right = work.Right,
+            Bottom = work.Bottom
+        };
+
+        PositionWindowCompensated(leftHwnd, leftRect);
+        PositionWindowCompensated(rightHwnd, rightRect);
+
+        NativeMethods.SetForegroundWindow(rightHwnd);
+        NativeMethods.SetForegroundWindow(leftHwnd);
+        return true;
+    }
+
+    private static void PositionWindowCompensated(IntPtr hwnd, NativeMethods.RECT targetVisible)
+    {
+        if (NativeMethods.IsIconic(hwnd) || NativeMethods.IsZoomed(hwnd))
+        {
+            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+        }
+
+        int padLeft = 0, padTop = 0, padRight = 0, padBottom = 0;
+        if (NativeMethods.GetWindowRect(hwnd, out var winRect) &&
+            NativeMethods.DwmGetWindowAttribute(
+                hwnd,
+                NativeMethods.DWMWA_EXTENDED_FRAME_BOUNDS,
+                out var extRect,
+                Marshal.SizeOf<NativeMethods.RECT>()) == 0)
+        {
+            // Win11 隐形阴影缩放边距通常约 7px（左/右/底），向外微扩补偿后两窗边缘可严丝合缝贴齐
+            padLeft = Math.Clamp(extRect.Left - winRect.Left, 0, 24);
+            padTop = Math.Clamp(extRect.Top - winRect.Top, 0, 24);
+            padRight = Math.Clamp(winRect.Right - extRect.Right, 0, 24);
+            padBottom = Math.Clamp(winRect.Bottom - extRect.Bottom, 0, 24);
+        }
+
+        var x = targetVisible.Left - padLeft;
+        var y = targetVisible.Top - padTop;
+        var w = (targetVisible.Right - targetVisible.Left) + padLeft + padRight;
+        var h = (targetVisible.Bottom - targetVisible.Top) + padTop + padBottom;
+
+        NativeMethods.SetWindowPos(
+            hwnd,
+            IntPtr.Zero,
+            x,
+            y,
+            Math.Max(200, w),
+            Math.Max(200, h),
+            NativeMethods.SWP_NOZORDER | NativeMethods.SWP_SHOWWINDOW);
+    }
+
+    /// <summary>
     /// 查找是否已有「当前激活标签页」正好位于目标路径的资源管理器窗口，有则恢复并激活到前台，返回 true。
     /// 若目标路径仅隐藏在某个非激活后台标签页中，返回 false 交由 explorer.exe 清晰打开，避免激活错误标签页误导用户。
     /// </summary>

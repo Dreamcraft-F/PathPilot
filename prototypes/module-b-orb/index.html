@@ -1,0 +1,1432 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PathPilot · 右侧光波 A + 3D 立体星环 B（在场资源管理器）</title>
+  <style>
+    :root {
+      --ui-font: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      font-family: var(--ui-font);
+      color: rgba(240, 245, 252, 0.92);
+      background: #0B0D13;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #backdrop {
+      position: fixed; inset: 0;
+      transition: background 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    #mockScrollbar {
+      position: fixed; right: 3px; top: 58px; bottom: 52px; width: 6px;
+      pointer-events: none; z-index: 2;
+      display: flex; flex-direction: column; justify-content: center;
+    }
+    #mockScrollbar .thumb {
+      width: 4px; height: 22%; border-radius: 99px;
+      background: rgba(148, 163, 184, 0.22);
+      margin: 0 auto;
+    }
+
+    #taskbar {
+      position: fixed; left: 0; right: 0; bottom: 0; height: 42px;
+      border-top: 1px solid rgba(255,255,255,0.06);
+      backdrop-filter: blur(18px);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 22px; pointer-events: none; z-index: 6;
+      transition: background 0.45s ease, border-color 0.45s ease, color 0.45s ease;
+      font-size: 11.5px;
+    }
+    #taskbar .icons { display: flex; gap: 12px; opacity: 0.28; }
+    #taskbar .icons span { width: 15px; height: 15px; border-radius: 4px; background: currentColor; }
+    #taskbar .tray { display: flex; align-items: center; gap: 14px; opacity: 0.46; font-variant-numeric: tabular-nums; }
+    #taskbar .tray .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0.6; }
+
+    #stage {
+      position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 8;
+    }
+
+    .hud {
+      position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 8px;
+      padding: 6px 10px; border-radius: 999px;
+      backdrop-filter: blur(20px);
+      border: 1px solid rgba(255,255,255,0.10);
+      z-index: 20;
+      transition: background 0.45s ease, border-color 0.45s ease, color 0.45s ease;
+    }
+    .hud.dark {
+      background: rgba(14, 16, 22, 0.76);
+      border-color: rgba(255,255,255,0.10);
+      color: rgba(240, 244, 250, 0.90);
+    }
+    .hud.light {
+      background: rgba(255, 255, 255, 0.84);
+      border-color: rgba(20, 24, 34, 0.10);
+      color: rgba(24, 28, 36, 0.88);
+    }
+
+    .divider { width: 1px; height: 18px; background: currentColor; opacity: 0.14; }
+    .swatch-group { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; }
+    .swatch {
+      width: 15px; height: 15px; border-radius: 50%; cursor: pointer;
+      border: 1.5px solid rgba(128,136,152,0.35);
+      transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+    .swatch:hover { transform: scale(1.15); }
+    .swatch.active { border-color: #EAB308; transform: scale(1.15); }
+
+    .action-btn {
+      border: 1px solid rgba(128, 136, 152, 0.24);
+      background: transparent; color: inherit;
+      font-family: inherit; font-size: 12px;
+      padding: 5px 11px; border-radius: 999px; cursor: pointer;
+      opacity: 0.84; transition: all 0.2s ease; white-space: nowrap;
+    }
+    .action-btn:hover { opacity: 1; border-color: rgba(234, 179, 8, 0.65); }
+    .action-btn.on { border-color: rgba(234, 179, 8, 0.55); opacity: 1; }
+  </style>
+</head>
+<body>
+  <div id="backdrop"></div>
+  <div id="mockScrollbar"><div class="thumb"></div></div>
+  <canvas id="stage"></canvas>
+
+  <div id="taskbar">
+    <div class="icons"><span></span><span></span><span></span><span></span></div>
+    <div class="tray">
+      <span class="dot"></span>
+      <span class="dot"></span>
+      <span id="clockText">21:10</span>
+    </div>
+  </div>
+
+  <div class="hud dark" id="hud">
+    <div class="swatch-group" title="切换真实桌面背景">
+      <div class="swatch active" data-bg="obsidian" style="background:#0B0D13;" title="暗色 IDE"></div>
+      <div class="swatch" data-bg="paper" style="background:#F8F8F6;" title="纯白网页"></div>
+      <div class="swatch" data-bg="sand" style="background:#E6E1D7;" title="暖灰文档"></div>
+      <div class="swatch" data-bg="aurora" style="background:linear-gradient(135deg,#0B2738,#1F6E7A,#2C3B66);" title="彩色壁纸"></div>
+    </div>
+
+    <div class="divider"></div>
+
+    <button class="action-btn on" id="btnWaveA">同屏 A 光波</button>
+    <button class="action-btn" id="btnAddWin">+ 新开窗口</button>
+    <button class="action-btn" id="btnToggleOpen">展开 / 收起</button>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. REALISTIC EXPLORER WINDOWS DATASET
+    // =========================================================================
+    const INITIAL_WINDOWS = [
+      {
+        id: 'w1',
+        parentSegments: ['D:', 'Workspace', 'Projects'],
+        currentFolder: 'PathPilot',
+        fullPath: 'D:\\Workspace\\Projects\\PathPilot',
+        entries: [
+          { name: 'src', kind: 'dir' },
+          { name: 'website', kind: 'dir' },
+          { name: 'docs', kind: 'dir' },
+          { name: 'tests', kind: 'dir' },
+          { name: 'prototypes', kind: 'dir' },
+          { name: 'README.md', kind: 'file' },
+          { name: 'README.en.md', kind: 'file' },
+          { name: 'publish.bat', kind: 'file' },
+          { name: 'LICENSE', kind: 'file' }
+        ],
+        moreCount: 3
+      },
+      {
+        id: 'w2',
+        parentSegments: ['D:', 'Workspace', 'Notes'],
+        currentFolder: '函数式编程',
+        fullPath: 'D:\\Workspace\\Notes\\函数式编程',
+        entries: [
+          { name: 'doc', kind: 'dir' },
+          { name: '代码', kind: 'dir' },
+          { name: '资料', kind: 'dir' },
+          { name: '习题集', kind: 'dir' },
+          { name: 'read.txt', kind: 'file' },
+          { name: 'Monad笔记.md', kind: 'file' },
+          { name: '课程大纲.pdf', kind: 'file' }
+        ],
+        moreCount: 0
+      },
+      {
+        id: 'w3',
+        parentSegments: ['C:', 'Users', 'dream'],
+        currentFolder: 'Downloads',
+        fullPath: 'C:\\Users\\dream\\Downloads',
+        entries: [
+          { name: '安装包', kind: 'dir' },
+          { name: '临时解压', kind: 'dir' },
+          { name: 'PathPilot-win-x64.zip', kind: 'file' },
+          { name: '会议纪要.pdf', kind: 'file' },
+          { name: '设计规范_v3.fig', kind: 'file' },
+          { name: '年度汇报.pptx', kind: 'file' }
+        ],
+        moreCount: 14
+      },
+      {
+        id: 'w4',
+        parentSegments: ['D:', 'Studio', '作品集'],
+        currentFolder: '终版交付',
+        fullPath: 'D:\\Studio\\作品集\\终版交付',
+        entries: [
+          { name: '封面导出', kind: 'dir' },
+          { name: '字体包', kind: 'dir' },
+          { name: '源工程', kind: 'dir' },
+          { name: 'demo_1080p60.mp4', kind: 'file' },
+          { name: 'cover_4x3.png', kind: 'file' },
+          { name: 'cover_3x4.png', kind: 'file' }
+        ],
+        moreCount: 2
+      },
+      {
+        id: 'w5',
+        parentSegments: ['D:', 'Workspace', 'Publish'],
+        currentFolder: 'PathPilot',
+        fullPath: 'D:\\Workspace\\Publish\\PathPilot',
+        entries: [
+          { name: 'assets', kind: 'dir' },
+          { name: 'bilibili.md', kind: 'file' },
+          { name: 'douyin.md', kind: 'file' },
+          { name: 'zhihu.md', kind: 'file' }
+        ],
+        moreCount: 0
+      }
+    ];
+
+    const EXTRA_POOL = [
+      {
+        parentSegments: ['D:', 'Workspace', 'Docs'],
+        currentFolder: '技术方案',
+        fullPath: 'D:\\Workspace\\Docs\\技术方案',
+        entries: [
+          { name: '架构图', kind: 'dir' },
+          { name: '性能报告', kind: 'dir' },
+          { name: 'v1.1_spec.md', kind: 'file' },
+          { name: 'benchmark.xlsx', kind: 'file' }
+        ],
+        moreCount: 0
+      },
+      {
+        parentSegments: ['E:', 'Media'],
+        currentFolder: '素材库',
+        fullPath: 'E:\\Media\\素材库',
+        entries: [
+          { name: '高清壁纸', kind: 'dir' },
+          { name: '无版权音效', kind: 'dir' },
+          { name: 'lut_clean.cube', kind: 'file' },
+          { name: 'ambient_76bpm.wav', kind: 'file' }
+        ],
+        moreCount: 6
+      },
+      {
+        parentSegments: ['D:', 'Software', 'Tools'],
+        currentFolder: 'PathPilot',
+        fullPath: 'D:\\Software\\Tools\\PathPilot',
+        entries: [
+          { name: 'data', kind: 'dir' },
+          { name: 'PathPilot.exe', kind: 'file' },
+          { name: 'Uninstall.exe', kind: 'file' },
+          { name: 'libSkiaSharp.dll', kind: 'file' }
+        ],
+        moreCount: 1
+      }
+    ];
+
+    const BACKGROUNDS = {
+      obsidian: {
+        css: 'radial-gradient(80% 70% at 72% 45%, #141925 0%, #0B0D13 62%, #07080C 100%)',
+        dark: true,
+        primary: [242, 246, 252],
+        secondary: [164, 178, 198],
+        muted: [112, 126, 146],
+        accent: [244, 185, 66],
+        danger: [238, 122, 114],
+        veil: [8, 10, 15],
+        tint: [204, 222, 248],
+        beam: [192, 216, 248],
+        wave0: [232, 240, 250],
+        wave1: [188, 206, 228],
+        taskbarBg: 'rgba(12, 14, 20, 0.72)',
+        taskbarColor: '#E8EDF5'
+      },
+      paper: {
+        css: 'radial-gradient(90% 80% at 60% 25%, #FFFFFF 0%, #F8F8F6 62%, #EFEFEA 100%)',
+        dark: false,
+        primary: [22, 26, 35],
+        secondary: [92, 102, 118],
+        muted: [132, 142, 156],
+        accent: [196, 114, 0],
+        danger: [196, 72, 66],
+        veil: [246, 246, 243],
+        tint: [76, 104, 138],
+        beam: [88, 118, 154],
+        wave0: [108, 136, 168],
+        wave1: [132, 158, 186],
+        taskbarBg: 'rgba(248, 248, 246, 0.82)',
+        taskbarColor: '#1C222D'
+      },
+      sand: {
+        css: 'radial-gradient(85% 75% at 35% 30%, #EFECE4 0%, #E5E0D5 60%, #DAD3C6 100%)',
+        dark: false,
+        primary: [28, 26, 23],
+        secondary: [96, 89, 80],
+        muted: [134, 126, 116],
+        accent: [184, 104, 10],
+        danger: [186, 68, 60],
+        veil: [232, 227, 217],
+        tint: [88, 76, 62],
+        beam: [110, 96, 78],
+        wave0: [102, 92, 80],
+        wave1: [128, 118, 104],
+        taskbarBg: 'rgba(232, 227, 218, 0.82)',
+        taskbarColor: '#24211D'
+      },
+      aurora: {
+        css: 'radial-gradient(75% 75% at 72% 45%, rgba(62, 198, 204, 0.42) 0%, transparent 65%), radial-gradient(70% 75% at 24% 28%, rgba(74, 106, 196, 0.36) 0%, transparent 65%), linear-gradient(150deg, #071926 0%, #103A4A 52%, #0E1F38 100%)',
+        dark: true,
+        primary: [238, 250, 254],
+        secondary: [164, 208, 222],
+        muted: [116, 162, 178],
+        accent: [248, 196, 86],
+        danger: [244, 128, 118],
+        veil: [7, 21, 32],
+        tint: [148, 234, 242],
+        beam: [132, 226, 238],
+        wave0: [212, 248, 252],
+        wave1: [148, 222, 232],
+        taskbarBg: 'rgba(8, 22, 34, 0.72)',
+        taskbarColor: '#E2F3F8'
+      }
+    };
+
+    const rgba = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const easeOutCubic = t => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+
+    class Spring {
+      constructor(v = 0) { this.val = v; this.vel = 0; this.target = v; }
+      step(s, d, dt) {
+        const f = (this.target - this.val) * s;
+        this.vel = (this.vel + f * dt) * Math.exp(-d * dt);
+        this.val += this.vel * dt;
+      }
+    }
+
+    // =========================================================================
+    // 2. STATE (Always-On Focused Directory Stage + Wheel Detent Carousel)
+    // =========================================================================
+    const canvas = document.getElementById('stage');
+    const ctx = canvas.getContext('2d');
+    const backdropEl = document.getElementById('backdrop');
+    const taskbarEl = document.getElementById('taskbar');
+    const hudEl = document.getElementById('hud');
+
+    let W = window.innerWidth, H = window.innerHeight, DPR = 1;
+    let bgKey = 'obsidian';
+    let theme = BACKGROUNDS[bgKey];
+    let showWaveA = true;
+
+    let windows = structuredClone(INITIAL_WINDOWS);
+    let lastSnapshot = null;
+    let extraIdx = 0;
+
+    let expandSpring = new Spring(0);
+    // Natural free orbital rotation (mouse hover NEVER rotates the ring; wheel glides smoothly)
+    let orbitRotation = new Spring(0);
+    // Selection mode: 'orbit' tracks whichever star is currently inside the front focus range;
+    // 'hover' locks onto a star the user explicitly moved the cursor over.
+    let selectionMode = 'orbit';
+    let selectedWinId = null;
+    let lastDisplayedWinId = null;
+    let mouseMovedSinceWheel = false;
+    let lastMouseX = -999, lastMouseY = -999;
+    let stageFade = new Spring(1);
+    let gazeX = new Spring(0);
+    let gazeY = new Spring(0);
+    let orbPulse = 0;
+    let isOpenState = false;
+
+    let mouseX = -999, mouseY = -999, mouseIn = false;
+    let time = 0;
+
+    const nodeVis = new Map();
+    const returnPearls = [];
+    let splitPreview = null;
+    let whisperText = '';
+    let whisperAlpha = 0;
+
+    let hoveredWinId = null;
+    let hoveredAction = null;
+    let draggingWinId = null;
+    let dragStartX = 0, dragStartY = 0;
+    let dragActive = false;
+    let dragTargetWinId = null;
+
+    let nodeHits = [];
+    let actionHits = [];
+
+    function resize() {
+      W = window.innerWidth; H = window.innerHeight;
+      DPR = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(W * DPR);
+      canvas.height = Math.round(H * DPR);
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    const getFont = (weight, size) => `${weight} ${size}px "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif`;
+    const getOrbPos = () => ({ x: W - 22, y: H - 76 });
+
+    function get3DCamera() {
+      const cx = W * 0.5;
+      const cy = H * 0.625;
+      const radius = Math.min(W * 0.37, 485);
+      // Sleek horizontal 3D Saturn ring (0° level roll, ~77° dramatic perspective tilt)
+      const pitch = 0.22 + Math.sin(time * 0.42) * 0.004;
+      return { cx, cy, radius, pitch, roll: 0 };
+    }
+
+    function project3DOrbit(angle, radius, pitchRad, cx, cy) {
+      const x0 = Math.cos(angle) * radius;
+      const z0 = Math.sin(angle) * radius; // +PI/2 -> z0 = +radius (closest front-center!)
+      const y1 = z0 * Math.sin(pitchRad);
+      const z1 = z0 * Math.cos(pitchRad);
+
+      const fov = 1320;
+      const persp = fov / (fov - z1);
+      const depth = clamp((z1 / (radius || 1) + 1) * 0.5, 0, 1);
+
+      return { x: cx + x0 * persp, y: cy + y1 * persp, z: z1, scale: persp, depth };
+    }
+
+    function draw3DRingHalf(cam, radius, pitch, isFrontHalf, baseAlpha, widthNear, widthFar, colorRgb, glowStrength = 0) {
+      const segs = 96;
+      const aStart = isFrontHalf ? 0 : Math.PI;
+      const aEnd = isFrontHalf ? Math.PI : Math.PI * 2;
+      const stepA = (aEnd - aStart) / segs;
+
+      for (let i = 0; i < segs; i++) {
+        const a0 = aStart + i * stepA;
+        const a1 = a0 + stepA;
+        const p0 = project3DOrbit(a0, radius, pitch, cam.cx, cam.cy);
+        const p1 = project3DOrbit(a1, radius, pitch, cam.cx, cam.cy);
+        const d = (p0.depth + p1.depth) * 0.5;
+        const depthAlpha = baseAlpha * (0.20 + 0.80 * Math.pow(d, 1.45));
+        const lw = lerp(widthFar, widthNear, Math.pow(d, 1.3));
+
+        if (glowStrength > 0 && d > 0.50) {
+          ctx.strokeStyle = rgba(colorRgb, depthAlpha * glowStrength * (d - 0.50) * 1.4);
+          ctx.lineWidth = lw + 4.5;
+          ctx.lineCap = 'butt';
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+        }
+
+        ctx.strokeStyle = rgba(colorRgb, depthAlpha);
+        ctx.lineWidth = lw;
+        ctx.lineCap = 'butt';
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.stroke();
+      }
+    }
+
+    function draw3DOrbitSpecular(cam, radius, pitch, headAngle, arcLen, alpha, isFrontPass) {
+      const steps = 28;
+      for (let i = 0; i < steps; i++) {
+        const frac1 = (i + 1) / steps;
+        const a0 = headAngle - arcLen * (1 - i / steps);
+        const a1 = headAngle - arcLen * (1 - frac1);
+        const p0 = project3DOrbit(a0, radius, pitch, cam.cx, cam.cy);
+        const p1 = project3DOrbit(a1, radius, pitch, cam.cx, cam.cy);
+        if (((p0.z + p1.z) >= 0) !== isFrontPass) continue;
+
+        const d = (p0.depth + p1.depth) * 0.5;
+        const tailFade = Math.pow(frac1, 1.9);
+        ctx.strokeStyle = rgba(theme.primary, alpha * tailFade * (0.35 + 0.65 * d));
+        ctx.lineWidth = lerp(0.9, 2.0, d);
+        ctx.lineCap = 'butt';
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.stroke();
+      }
+    }
+
+    // =========================================================================
+    // 3. VOLUMETRIC CENTRAL LEVITATION STAGE (Makes files genuinely hover ABOVE ring center!)
+    // =========================================================================
+    function renderCentralLevitationStage(cam, a, activeWin) {
+      const cx = cam.cx;
+      const cy = cam.cy;
+      const stageY = cy - Math.min(205, H * 0.245); // Anchored cleanly above the central core, zero awkward gap!
+      const sf = clamp(stageFade.val, 0, 1);
+
+      // 1. Subtle 3D Horizontal Projection Pedestal Rings right on the Saturn Ring's central plane!
+      const pedRx = 52;
+      const pedRy = pedRx * Math.sin(cam.pitch);
+      const breath = 0.5 + 0.5 * Math.sin(time * 1.45);
+
+      // Soft horizontal light pool on the ring plane (creates physical floor reflection!)
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(1, Math.sin(cam.pitch) * 1.35);
+      const poolR = 128 + breath * 14;
+      const pool = ctx.createRadialGradient(0, 0, 2, 0, 0, poolR);
+      pool.addColorStop(0.0, rgba(theme.beam, (theme.dark ? 0.22 : 0.14) * a));
+      pool.addColorStop(0.45, rgba(theme.beam, (theme.dark ? 0.08 : 0.05) * a));
+      pool.addColorStop(1.0, rgba(theme.beam, 0));
+      ctx.fillStyle = pool;
+      ctx.beginPath();
+      ctx.arc(0, 0, poolR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Delicate concentric 3D pedestal ring around the central nucleus
+      ctx.strokeStyle = rgba(theme.tint, (theme.dark ? 0.24 : 0.28) * a);
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, pedRx, pedRy, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = rgba(theme.tint, (theme.dark ? 0.10 : 0.13) * a);
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, pedRx * 1.65, pedRy * 1.65, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 2. Whisper-Soft Volumetric Up-Light Cone rising from central pedestal -> levitated files above!
+      if (activeWin) {
+        const coneTopY = stageY - 46;
+        const coneBotY = cy;
+        const topHalfW = 248;
+        const botHalfW = 36;
+
+        ctx.save();
+        ctx.filter = 'blur(14px)';
+        ctx.beginPath();
+        ctx.moveTo(cx - botHalfW, coneBotY);
+        ctx.lineTo(cx - topHalfW, coneTopY);
+        ctx.lineTo(cx + topHalfW, coneTopY);
+        ctx.lineTo(cx + botHalfW, coneBotY);
+        ctx.closePath();
+
+        // Extremely restrained vertical atmospheric Tyndall scatter (100% feathered soft edges!)
+        const coneGrad = ctx.createLinearGradient(cx, coneBotY, cx, coneTopY);
+        const cPeak = (theme.dark ? 0.095 : 0.062) * a * sf;
+        coneGrad.addColorStop(0.00, rgba(theme.beam, cPeak * 1.15));
+        coneGrad.addColorStop(0.38, rgba(theme.beam, cPeak * 0.55));
+        coneGrad.addColorStop(0.78, rgba(theme.beam, cPeak * 0.16));
+        coneGrad.addColorStop(1.00, rgba(theme.beam, 0));
+        ctx.fillStyle = coneGrad;
+        ctx.fill();
+        ctx.filter = 'none';
+        ctx.restore();
+      }
+
+      // 3. Central pearl nucleus right on the 3D ring center
+      ctx.fillStyle = rgba(theme.primary, (0.82 + breath * 0.14) * a);
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3.0 + breath * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 4. Always-On Levitated Directory Preview right above the central pedestal!
+      if (activeWin) {
+        const pa = a * sf;
+        const floatY = Math.sin(time * 1.25) * 1.8; // Subtle weightless levitation breath!
+        const baseY = stageY + floatY;
+        const maxW = Math.min(520, cam.radius * 1.20);
+
+        // Unified 13.5px full address-bar path
+        const pathY = baseY - 46;
+        const parentStr = activeWin.parentSegments.join(' › ') + ' › ';
+        ctx.font = getFont(400, 13.5);
+        const parentW = ctx.measureText(parentStr).width;
+        ctx.font = getFont(500, 13.5);
+        const curW = ctx.measureText(activeWin.currentFolder).width;
+        let px = cx - (parentW + curW) * 0.5;
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = getFont(400, 13.5);
+        ctx.fillStyle = rgba(theme.secondary, 0.58 * pa);
+        ctx.fillText(parentStr, px, pathY);
+        px += parentW;
+
+        ctx.font = getFont(500, 13.5);
+        ctx.fillStyle = rgba(theme.primary, 0.96 * pa);
+        ctx.fillText(activeWin.currentFolder, px, pathY);
+
+        // Clean 3-column monochrome folder/file grid (12px)
+        const dirs = activeWin.entries.filter(e => e.kind === 'dir');
+        const files = activeWin.entries.filter(e => e.kind === 'file');
+        const ordered = [...dirs, ...files];
+        const cols = 3;
+        const colW = Math.min(164, maxW / cols);
+        const rowH = 26;
+        const shown = ordered.slice(0, 9);
+        const remaining = activeWin.moreCount + Math.max(0, ordered.length - shown.length);
+        const totalSlots = shown.length + (remaining > 0 ? 1 : 0);
+        const actualCols = Math.min(cols, totalSlots);
+        const startX = cx - (actualCols * colW) * 0.5 + 8;
+        const gridTopY = baseY - 8;
+
+        ctx.font = getFont(400, 12);
+        ctx.textAlign = 'left';
+        for (let i = 0; i < shown.length; i++) {
+          const item = shown[i];
+          const c = i % cols;
+          const r = Math.floor(i / cols);
+          const ix = startX + c * colW;
+          const iy = gridTopY + r * rowH;
+
+          if (item.kind === 'dir') {
+            drawFolderIcon(ix, iy - 5.5, rgba(theme.primary, 0.72 * pa));
+            ctx.fillStyle = rgba(theme.primary, 0.88 * pa);
+          } else {
+            drawFileIcon(ix, iy - 5.5, rgba(theme.secondary, 0.58 * pa));
+            ctx.fillStyle = rgba(theme.secondary, 0.74 * pa);
+          }
+          ctx.fillText(truncateText(item.name, colW - 26), ix + 16, iy);
+        }
+
+        if (remaining > 0) {
+          const c = shown.length % cols;
+          const r = Math.floor(shown.length / cols);
+          ctx.fillStyle = rgba(theme.muted, 0.62 * pa);
+          ctx.fillText(`+${remaining}`, startX + c * colW + 4, gridTopY + r * rowH);
+        }
+      }
+
+      // 5. Quiet bottom actions (well clear below front-center star!)
+      const actY = H - 64;
+      const acts = [];
+      if (windows.length > 0) acts.push({ kind: 'clearAll', label: `全部关闭`, col: theme.danger });
+      if (lastSnapshot) acts.push({ kind: 'restore', label: `恢复上次现场`, col: theme.accent });
+
+      if (acts.length > 0) {
+        ctx.font = getFont(400, 12);
+        const ws = acts.map(it => ctx.measureText(it.label).width);
+        const sep = 28;
+        const tot = ws.reduce((s, v) => s + v, 0) + Math.max(0, acts.length - 1) * sep;
+        let ax = cx - tot * 0.5;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        for (let i = 0; i < acts.length; i++) {
+          const it = acts[i];
+          const w = ws[i];
+          const isH = hoveredAction === it.kind;
+          ctx.fillStyle = rgba(isH ? it.col : theme.secondary, (isH ? 0.96 : 0.52) * a);
+          ctx.fillText(it.label, ax, actY);
+          if (isH) {
+            ctx.strokeStyle = rgba(it.col, 0.82 * a);
+            ctx.lineWidth = 1.0;
+            ctx.beginPath();
+            ctx.moveTo(ax, actY + 9);
+            ctx.lineTo(ax + w, actY + 9);
+            ctx.stroke();
+          }
+          actionHits.push({ kind: it.kind, x: ax - 8, y: actY - 12, w: w + 16, h: 24 });
+          ax += w;
+          if (i < acts.length - 1) {
+            ctx.fillStyle = rgba(theme.muted, 0.32 * a);
+            ctx.fillText('·', ax + 11, actY);
+            ax += sep;
+          }
+        }
+      }
+    }
+
+    // =========================================================================
+    // 4. ACTIONS & HELPERS
+    // =========================================================================
+    const BASE_ORBIT_OFFSET = Math.PI * 0.5 - 0.12;
+
+    function getFrontRangeWindow() {
+      if (windows.length === 0) return null;
+      const n = windows.length;
+      const stepAng = (Math.PI * 2) / n;
+      let bestWin = windows[0];
+      let bestFrontScore = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const w = windows[i];
+        const vis = nodeVis.get(w.id);
+        const ang = vis ? vis.angle : (BASE_ORBIT_OFFSET + i * stepAng + orbitRotation.val);
+        // sin(ang) peaks at +1 at front-center (PI/2); naturally selects whichever star
+        // is currently passing through the front focus range.
+        const score = Math.sin(ang);
+        if (score > bestFrontScore) {
+          bestFrontScore = score;
+          bestWin = w;
+        }
+      }
+      return bestWin;
+    }
+
+    function getActiveWindow() {
+      if (windows.length === 0) return null;
+      if (selectionMode === 'hover' && selectedWinId) {
+        const sw = windows.find(w => w.id === selectedWinId);
+        if (sw) return sw;
+      }
+      return getFrontRangeWindow();
+    }
+
+    function rotateOrbitByWheel(e) {
+      if (windows.length <= 1) return;
+      const rawDelta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
+      // Fine, silky orbital glide (~17° per standard mouse wheel click; continuous on touchpads)
+      const deltaAngle = clamp(rawDelta / 120, -1.5, 1.5) * 0.30;
+      selectionMode = 'orbit';
+      selectedWinId = null;
+      hoveredWinId = null;
+      mouseMovedSinceWheel = false;
+      orbitRotation.target += deltaAngle;
+    }
+
+    function stepOrbitByKey(dir) {
+      if (windows.length <= 1) return;
+      const stepAng = (Math.PI * 2) / windows.length;
+      selectionMode = 'orbit';
+      selectedWinId = null;
+      hoveredWinId = null;
+      mouseMovedSinceWheel = false;
+      orbitRotation.target += dir * stepAng;
+    }
+
+    function showWhisper(msg) {
+      whisperText = msg;
+      whisperAlpha = 2.2;
+    }
+
+    function applyBackground(key) {
+      bgKey = key;
+      theme = BACKGROUNDS[key];
+      backdropEl.style.background = theme.css;
+      taskbarEl.style.background = theme.taskbarBg;
+      taskbarEl.style.color = theme.taskbarColor;
+      taskbarEl.style.borderTopColor = theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(20,24,34,0.08)';
+      hudEl.className = 'hud ' + (theme.dark ? 'dark' : 'light');
+      document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('active', s.dataset.bg === key));
+    }
+
+    function spawnReturnPearl(sx, sy, tx, ty) {
+      returnPearls.push({
+        t: 0, sx, sy,
+        cx: lerp(sx, tx, 0.5) + (sy > H * 0.5 ? -32 : 32),
+        cy: lerp(sy, ty, 0.5) - 22,
+        tx, ty
+      });
+    }
+
+    function closeWindowById(id, ox, oy) {
+      const idx = windows.findIndex(w => w.id === id);
+      if (idx < 0) return;
+      const w = windows[idx];
+      if (windows.length === 1 && !lastSnapshot) {
+        lastSnapshot = structuredClone(windows);
+      }
+      const cam = get3DCamera();
+      const vis = nodeVis.get(id);
+      spawnReturnPearl(ox ?? vis?.x ?? cam.cx, oy ?? vis?.y ?? cam.cy, cam.cx, cam.cy);
+      windows.splice(idx, 1);
+      nodeVis.delete(id);
+      if (hoveredWinId === id) hoveredWinId = null;
+      if (selectedWinId === id) {
+        selectedWinId = null;
+        selectionMode = 'orbit';
+      }
+      stageFade.val = 0.4;
+      stageFade.target = 1;
+      showWhisper(`已关闭 · ${w.fullPath}`);
+    }
+
+    function clearAllWindows() {
+      if (windows.length === 0) return;
+      lastSnapshot = structuredClone(windows);
+      const orb = getOrbPos();
+      for (const w of windows) {
+        const vis = nodeVis.get(w.id);
+        spawnReturnPearl(vis?.x ?? W * 0.5, vis?.y ?? H * 0.5, orb.x, orb.y);
+      }
+      const n = windows.length;
+      windows = [];
+      nodeVis.clear();
+      hoveredWinId = null;
+      selectedWinId = null;
+      selectionMode = 'orbit';
+      isOpenState = false;
+      showWhisper(`已全部关闭 ${n} 个资源管理器 · 现场已留存`);
+    }
+
+    function restoreSnapshot() {
+      if (!lastSnapshot || lastSnapshot.length === 0) return;
+      windows = structuredClone(lastSnapshot);
+      lastSnapshot = null;
+      selectedWinId = null;
+      selectionMode = 'orbit';
+      orbPulse = 1.25;
+      showWhisper(`已还原 ${windows.length} 个资源管理器现场`);
+    }
+
+    function triggerSplitPair(idA, idB) {
+      const a = windows.find(w => w.id === idA);
+      const b = windows.find(w => w.id === idB);
+      if (!a || !b) return;
+      orbPulse = 1.1;
+      splitPreview = { left: a, right: b, alpha: 2.8 };
+      isOpenState = false;
+      showWhisper(`左右 50/50 并排 · ${a.currentFolder}  ⇄  ${b.currentFolder}`);
+    }
+
+    function addMockWindow() {
+      const tpl = EXTRA_POOL[extraIdx % EXTRA_POOL.length];
+      extraIdx++;
+      windows.push({ id: 'wx_' + Date.now() + '_' + extraIdx, ...structuredClone(tpl) });
+      orbPulse = 0.85;
+      showWhisper(`新开 · ${tpl.fullPath}`);
+    }
+
+    function drawFolderIcon(x, y, color) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.15;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x, y + 1.5);
+      ctx.lineTo(x + 4.0, y + 1.5);
+      ctx.lineTo(x + 5.2, y + 3.1);
+      ctx.lineTo(x + 11.2, y + 3.1);
+      ctx.lineTo(x + 11.2, y + 10.2);
+      ctx.lineTo(x, y + 10.2);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawFileIcon(x, y, color) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.05;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x + 1.2, y + 1);
+      ctx.lineTo(x + 6.4, y + 1);
+      ctx.lineTo(x + 9.2, y + 3.8);
+      ctx.lineTo(x + 9.2, y + 10.6);
+      ctx.lineTo(x + 1.2, y + 10.6);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x + 6.2, y + 1);
+      ctx.lineTo(x + 6.2, y + 3.9);
+      ctx.lineTo(x + 9.2, y + 3.9);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function truncateText(str, maxW) {
+      if (ctx.measureText(str).width <= maxW) return str;
+      let s = str;
+      while (s.length > 3 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1);
+      return s + '…';
+    }
+
+    // =========================================================================
+    // 5. RIGHT-EDGE DIRECTION A WAVE & ALIGNED DORMANT SATURN ORB
+    // =========================================================================
+    function drawDirectionAWave(exp) {
+      if (!showWaveA) return;
+      const dim = 1 - Math.min(1, exp) * 0.78;
+      const startY = 86;
+      const endY = H - 140;
+      const span = Math.max(120, endY - startY);
+      const steps = 80;
+
+      for (let layer = 2; layer >= 0; layer--) {
+        const inward = 13 + layer * 2.8;
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          const py = startY + u * span;
+          const env = Math.pow(Math.max(0, Math.sin(u * Math.PI)), 0.75);
+          const speed = 0.9 + layer * 0.25;
+          const amp = 8.5 - layer * 1.9;
+          const disp = (Math.sin(u * Math.PI * (2.6 + layer * 0.72) + time * speed + layer * 1.4) * amp
+                      + Math.sin(u * Math.PI * (5.0 - layer * 0.35) - time * speed * 0.72 + layer) * (amp * 0.45)) * env;
+          const px = W - inward - disp;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+
+        const g = ctx.createLinearGradient(0, startY, 0, endY);
+        const col = layer === 0 ? theme.wave0 : theme.wave1;
+        const peak = (layer === 0 ? (theme.dark ? 0.80 : 0.72) : (layer === 1 ? 0.36 : 0.16)) * dim;
+        g.addColorStop(0, rgba(col, 0));
+        g.addColorStop(0.14, rgba(col, peak));
+        g.addColorStop(0.86, rgba(col, peak));
+        g.addColorStop(1, rgba(col, 0));
+
+        if (layer === 0 && dim > 0.35) {
+          ctx.save();
+          ctx.filter = 'blur(4px)';
+          ctx.strokeStyle = rgba(theme.tint, (theme.dark ? 0.32 : 0.20) * dim);
+          ctx.lineWidth = 3.8;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.strokeStyle = g;
+        ctx.lineWidth = layer === 0 ? 1.65 : (1.1 - layer * 0.16);
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
+    }
+
+    function drawDormantOrb(exp) {
+      const fade = clamp(1 - exp * 1.25, 0, 1);
+      if (fade <= 0.01) return;
+
+      const hasOpen = windows.length > 0;
+      const hasSnap = lastSnapshot !== null;
+      if (!hasOpen && !hasSnap) return;
+
+      const orb = getOrbPos();
+      const cx = orb.x + gazeX.val;
+      const cy = orb.y + gazeY.val;
+      const breath = Math.sin(time * 1.5) * 0.8;
+      const pulse = orbPulse;
+      const tilt = -0.44;
+      const rx = 14.5 + breath + pulse * 6;
+      const ry = 7.2 + breath * 0.35 + pulse * 3;
+
+      if (!hasOpen && hasSnap) {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(tilt);
+        ctx.strokeStyle = rgba(theme.accent, (0.55 + Math.sin(time * 2.0) * 0.16) * fade);
+        ctx.lineWidth = 1.0;
+        ctx.setLineDash([2.5, 3.2]);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx * 0.82, ry * 0.82, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+        return;
+      }
+
+      const haloR = 18 + pulse * 12;
+      const halo = ctx.createRadialGradient(cx, cy, 0.5, cx, cy, haloR);
+      halo.addColorStop(0, rgba(theme.tint, ((theme.dark ? 0.24 : 0.16) + pulse * 0.22) * fade));
+      halo.addColorStop(1, rgba(theme.tint, 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(tilt);
+
+      ctx.strokeStyle = rgba(theme.tint, (theme.dark ? 0.18 : 0.24) * fade);
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, Math.PI, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = rgba(theme.primary, 0.90 * fade);
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.4 + Math.sin(time * 2.0) * 0.28 + pulse * 1.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = rgba(theme.tint, (theme.dark ? 0.50 : 0.62) * fade);
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI);
+      ctx.stroke();
+
+      const satCount = Math.min(6, windows.length);
+      for (let i = 0; i < satCount; i++) {
+        const a = time * 0.72 + (i * Math.PI * 2) / satCount;
+        const sx = Math.cos(a) * rx;
+        const sy = Math.sin(a) * ry;
+        const frontDepth = 0.55 + 0.45 * Math.sin(a);
+
+        ctx.strokeStyle = rgba(theme.accent, 0.30 * frontDepth * fade);
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, a - 0.32, a);
+        ctx.stroke();
+
+        ctx.fillStyle = rgba(theme.accent, (0.58 + 0.40 * frontDepth) * fade);
+        ctx.beginPath();
+        ctx.arc(sx, sy, 1.15 + 0.40 * frontDepth, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 6. UPDATE & RENDER
+    // =========================================================================
+    function step(dt) {
+      const orb = getOrbPos();
+      const dx = mouseX - orb.x, dy = mouseY - orb.y;
+      const distOrb = Math.hypot(dx, dy);
+
+      const gazeMag = mouseIn ? Math.min(1, distOrb / 240) * 3.5 : 0;
+      const ang = Math.atan2(dy, dx);
+      gazeX.target = mouseIn ? Math.cos(ang) * gazeMag : 0;
+      gazeY.target = mouseIn ? Math.sin(ang) * gazeMag : 0;
+      gazeX.step(90, 12, dt);
+      gazeY.step(90, 12, dt);
+
+      const hasAny = windows.length > 0 || lastSnapshot !== null;
+      if (!isOpenState && hasAny && mouseIn && distOrb < 28) {
+        isOpenState = true;
+      }
+
+      expandSpring.target = isOpenState ? 1 : 0;
+      expandSpring.step(125, 15.5, dt);
+      // Silky weighted flywheel glide (critically damped, zero abrupt jumping)
+      orbitRotation.step(42, 12.6, dt);
+      stageFade.step(95, 14, dt);
+      orbPulse = Math.max(0, orbPulse - dt * 1.9);
+
+      const cam = get3DCamera();
+      const eased = easeOutCubic(clamp(expandSpring.val, 0, 1));
+      const curRadius = cam.radius * (0.28 + 0.72 * eased);
+      const n = windows.length;
+      const stepAng = (Math.PI * 2) / Math.max(1, n);
+
+      for (let i = 0; i < n; i++) {
+        const w = windows[i];
+        const targetSlotAng = BASE_ORBIT_OFFSET + i * stepAng;
+
+        let vis = nodeVis.get(w.id);
+        if (!vis) {
+          vis = { x: orb.x, y: orb.y, z: 0, depth: 0.5, slotAng: targetSlotAng, angle: targetSlotAng + orbitRotation.val, hover: 0 };
+          nodeVis.set(w.id, vis);
+        }
+        // Smooth angular redistribution ONLY when node count changes; during wheel rotation,
+        // stars ride strictly ON the 3D elliptical rail with zero chord-cutting!
+        const ka = 1 - Math.exp(-10 * dt);
+        vis.slotAng = lerp(vis.slotAng, targetSlotAng, ka);
+        const curAngle = vis.slotAng + orbitRotation.val;
+        const proj = project3DOrbit(curAngle, curRadius, cam.pitch, cam.cx, cam.cy);
+
+        vis.x = lerp(orb.x, proj.x, eased);
+        vis.y = lerp(orb.y, proj.y, eased);
+        vis.z = proj.z;
+        vis.depth = proj.depth;
+        vis.angle = curAngle;
+        const isH = (mouseMovedSinceWheel && hoveredWinId === w.id) || dragTargetWinId === w.id;
+        vis.hover = lerp(vis.hover, isH ? 1 : 0, 1 - Math.exp(-14 * dt));
+      }
+
+      hoveredWinId = null;
+      hoveredAction = null;
+      dragTargetWinId = null;
+
+      if (expandSpring.val > 0.3 && mouseIn) {
+        for (const ah of actionHits) {
+          if (mouseX >= ah.x && mouseX <= ah.x + ah.w && mouseY >= ah.y && mouseY <= ah.y + ah.h) {
+            hoveredAction = ah.kind;
+            break;
+          }
+        }
+        if (!hoveredAction) {
+          const sortedHits = [...nodeHits].sort((a, b) => b.z - a.z);
+          for (const nh of sortedHits) {
+            if (mouseX >= nh.x && mouseX <= nh.x + nh.w && mouseY >= nh.y && mouseY <= nh.y + nh.h) {
+              if (dragActive && nh.id !== draggingWinId) {
+                dragTargetWinId = nh.id;
+              } else if (!dragActive) {
+                hoveredWinId = nh.id;
+                if (mouseMovedSinceWheel) {
+                  selectionMode = 'hover';
+                  selectedWinId = nh.id;
+                }
+              }
+              break;
+            }
+          }
+        }
+      }
+
+      // Smooth cross-fade whenever the active displayed directory changes (via front-range glide or hover)
+      const curActive = getActiveWindow();
+      const curActiveId = curActive ? curActive.id : null;
+      if (curActiveId !== lastDisplayedWinId) {
+        if (lastDisplayedWinId !== null && curActiveId !== null) {
+          stageFade.val = 0.35;
+          stageFade.target = 1;
+        }
+        lastDisplayedWinId = curActiveId;
+      }
+
+      for (let i = returnPearls.length - 1; i >= 0; i--) {
+        const p = returnPearls[i];
+        p.t += dt * 2.6;
+        if (p.t >= 1) {
+          orbPulse = 1.25;
+          returnPearls.splice(i, 1);
+        }
+      }
+      if (splitPreview) {
+        splitPreview.alpha -= dt * 0.7;
+        if (splitPreview.alpha <= 0) splitPreview = null;
+      }
+      if (whisperAlpha > 0) whisperAlpha = Math.max(0, whisperAlpha - dt * 0.65);
+    }
+
+    function renderNode(w, vis, cam, a, isFocused, isDropTarget, isDragged) {
+      const nx = isDragged ? mouseX : vis.x;
+      const ny = isDragged ? mouseY : vis.y;
+      const d = isDragged ? 1 : vis.depth;
+      const h = Math.max(vis.hover, isFocused ? 0.92 : 0);
+      const depthAlpha = (0.46 + 0.54 * Math.pow(d, 0.9)) * a;
+      const starR = (2.4 + 1.5 * d) + h * 1.1;
+
+      // Star glow scaled by 3D perspective depth
+      const haloR = (14 + 10 * d) + h * 10 + (isDropTarget ? 8 : 0);
+      const halo = ctx.createRadialGradient(nx, ny, 0.5, nx, ny, haloR);
+      halo.addColorStop(0, rgba(isFocused || isDropTarget ? theme.accent : theme.tint, (0.18 + h * 0.28) * depthAlpha));
+      halo.addColorStop(1, rgba(theme.tint, 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(nx, ny, haloR, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (isFocused || isDropTarget) {
+        ctx.strokeStyle = rgba(theme.accent, 0.60 * a);
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.arc(nx, ny, starR + 4.8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = rgba(isFocused || isDropTarget ? theme.accent : theme.primary, (0.76 + h * 0.24) * depthAlpha);
+      ctx.beginPath();
+      ctx.arc(nx, ny, starR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Ultra-clean SINGLE-LINE folder name only (NO redundant parent subtitle!)
+      const relX = nx - cam.cx;
+      const relY = ny - cam.cy;
+      let align = 'center', lx = nx, ly = ny;
+      if (Math.abs(relX) > cam.radius * 0.44) {
+        if (relX > 0) { align = 'left'; lx = nx + 16; ly = ny; }
+        else { align = 'right'; lx = nx - 16; ly = ny; }
+      } else {
+        align = 'center';
+        lx = nx;
+        ly = relY < 0 ? ny - 20 : ny + 22;
+      }
+
+      const titleSize = Math.round((12.5 + 1.8 * d + h * 0.6) * 10) / 10;
+      ctx.textAlign = align;
+      ctx.textBaseline = 'middle';
+      ctx.font = getFont(isFocused ? 600 : 500, titleSize);
+      const labelText = isDropTarget ? '松手左右 50/50 并排' : w.currentFolder;
+      const fw = ctx.measureText(labelText).width;
+      ctx.fillStyle = rgba(isDropTarget ? theme.accent : theme.primary, (isFocused || isDropTarget ? 0.98 : (0.60 + 0.34 * d)) * a);
+      ctx.fillText(labelText, lx, ly);
+
+      const hitW = Math.max(92, fw + 34);
+      const hitX = align === 'left' ? nx - 12 : (align === 'right' ? nx - hitW + 12 : nx - hitW * 0.5);
+      const hitY = Math.min(ny, ly) - 16;
+      const hitH = Math.abs(ly - ny) + 36;
+      nodeHits.push({ id: w.id, x: hitX, y: hitY, w: hitW, h: hitH, cx: nx, cy: ny, z: vis.z });
+    }
+
+    function renderGrand3DOrbit(exp) {
+      nodeHits = [];
+      actionHits = [];
+      const a = Math.min(1, exp);
+      const eased = easeOutCubic(a);
+      const cam = get3DCamera();
+      const curR = cam.radius * (0.28 + 0.72 * eased);
+      const activeWin = getActiveWindow();
+
+      // 1. Calm cinematic depth veil
+      const veil = ctx.createRadialGradient(cam.cx, cam.cy - 40, 60, cam.cx, cam.cy - 40, Math.max(W, H) * 0.74);
+      veil.addColorStop(0.0, rgba(theme.veil, (theme.dark ? 0.88 : 0.90) * a));
+      veil.addColorStop(0.60, rgba(theme.veil, (theme.dark ? 0.76 : 0.78) * a));
+      veil.addColorStop(1.0, rgba(theme.veil, (theme.dark ? 0.36 : 0.34) * a));
+      ctx.fillStyle = veil;
+      ctx.fillRect(0, 0, W, H);
+
+      const auxPitch = cam.pitch + 0.08;
+      const auxR = curR * 0.88;
+      const specAng = (time * 0.40) % (Math.PI * 2);
+
+      // === PASS 1: BACK HEMISPHERE (behind central pedestal!) ===
+      draw3DRingHalf(cam, auxR, auxPitch, false, (theme.dark ? 0.10 : 0.13) * a, 0.9, 0.45, theme.tint, 0);
+      draw3DRingHalf(cam, curR * 0.94, cam.pitch, false, (theme.dark ? 0.10 : 0.13) * a, 0.8, 0.45, theme.tint, 0);
+      draw3DRingHalf(cam, curR, cam.pitch, false, (theme.dark ? 0.34 : 0.42) * a, 1.5, 0.65, theme.tint, 0.18);
+      draw3DOrbitSpecular(cam, curR, cam.pitch, specAng, 0.65, 0.45 * a, false);
+
+      const backNodes = windows
+        .map(w => ({ w, vis: nodeVis.get(w.id) }))
+        .filter(x => x.vis && x.vis.z < 0 && !(dragActive && draggingWinId === x.w.id))
+        .sort((a1, b1) => a1.vis.z - b1.vis.z);
+      for (const item of backNodes) {
+        renderNode(item.w, item.vis, cam, a, activeWin?.id === item.w.id, dragTargetWinId === item.w.id, false);
+      }
+
+      // === PASS 2: VOLUMETRIC CENTRAL PEDESTAL + ALWAYS-ON LEVITATED DIRECTORY STAGE ===
+      renderCentralLevitationStage(cam, a, activeWin);
+
+      // === PASS 3: FRONT HEMISPHERE (sweeping closest in front of pedestal!) ===
+      draw3DRingHalf(cam, auxR, auxPitch, true, (theme.dark ? 0.13 : 0.16) * a, 1.0, 0.5, theme.tint, 0);
+      draw3DRingHalf(cam, curR * 0.94, cam.pitch, true, (theme.dark ? 0.13 : 0.16) * a, 0.85, 0.5, theme.tint, 0);
+      draw3DRingHalf(cam, curR, cam.pitch, true, (theme.dark ? 0.48 : 0.56) * a, 1.65, 0.75, theme.tint, 0.32);
+      draw3DOrbitSpecular(cam, curR, cam.pitch, specAng, 0.65, 0.62 * a, true);
+
+      const frontNodes = windows
+        .map(w => ({ w, vis: nodeVis.get(w.id) }))
+        .filter(x => x.vis && x.vis.z >= 0 && !(dragActive && draggingWinId === x.w.id))
+        .sort((a1, b1) => a1.vis.z - b1.vis.z);
+      for (const item of frontNodes) {
+        renderNode(item.w, item.vis, cam, a, activeWin?.id === item.w.id, dragTargetWinId === item.w.id, false);
+      }
+
+      if (dragActive && draggingWinId) {
+        if (dragTargetWinId) {
+          const tgt = nodeHits.find(h => h.id === dragTargetWinId);
+          if (tgt) {
+            ctx.save();
+            ctx.strokeStyle = rgba(theme.accent, 0.78 * a);
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash([4, 5]);
+            ctx.beginPath();
+            ctx.moveTo(mouseX, mouseY);
+            ctx.lineTo(tgt.cx, tgt.cy);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+        const dw = windows.find(x => x.id === draggingWinId);
+        const dv = nodeVis.get(draggingWinId);
+        if (dw && dv) renderNode(dw, dv, cam, a, true, false, true);
+      }
+    }
+
+    function renderReturnPearls() {
+      for (const p of returnPearls) {
+        const t = easeOutCubic(p.t);
+        const u = 1 - t;
+        const x = u * u * p.sx + 2 * u * t * p.cx + t * t * p.tx;
+        const y = u * u * p.sy + 2 * u * t * p.cy + t * t * p.ty;
+        const tPrev = Math.max(0, t - 0.14);
+        const up = 1 - tPrev;
+        const px = up * up * p.sx + 2 * up * tPrev * p.cx + tPrev * tPrev * p.tx;
+        const py = up * up * p.sy + 2 * up * tPrev * p.cy + tPrev * tPrev * p.ty;
+
+        ctx.strokeStyle = rgba(theme.accent, 0.48 * (1 - t * 0.45));
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+
+        ctx.fillStyle = rgba(theme.accent, 0.96);
+        ctx.beginPath();
+        ctx.arc(x, y, 2.8 * (1 - t * 0.35), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function renderSplitPreview() {
+      if (!splitPreview) return;
+      const a = Math.min(1, splitPreview.alpha) * 0.92;
+      const pad = 28, top = 110, h = 210, w = (W - pad * 3) * 0.5;
+      const drawPane = (x, win, label) => {
+        ctx.save();
+        ctx.fillStyle = rgba(theme.tint, (theme.dark ? 0.08 : 0.06) * a);
+        ctx.strokeStyle = rgba(theme.accent, 0.45 * a);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(x, top, w, h, 12);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = getFont(400, 11);
+        ctx.fillStyle = rgba(theme.accent, 0.86 * a);
+        ctx.fillText(label, x + w * 0.5, top + h * 0.5 - 24);
+
+        ctx.font = getFont(600, 17);
+        ctx.fillStyle = rgba(theme.primary, 0.95 * a);
+        ctx.fillText(win.currentFolder, x + w * 0.5, top + h * 0.5 + 2);
+
+        ctx.font = getFont(400, 12);
+        ctx.fillStyle = rgba(theme.secondary, 0.72 * a);
+        ctx.fillText(win.fullPath, x + w * 0.5, top + h * 0.5 + 26);
+        ctx.restore();
+      };
+      drawPane(pad, splitPreview.left, '左屏 50%');
+      drawPane(pad * 2 + w, splitPreview.right, '右屏 50%');
+    }
+
+    function renderFrame() {
+      ctx.clearRect(0, 0, W, H);
+      const exp = clamp(expandSpring.val, 0, 1.15);
+
+      drawDirectionAWave(exp);
+      renderSplitPreview();
+      if (exp > 0.03) renderGrand3DOrbit(exp);
+      renderReturnPearls();
+      drawDormantOrb(exp);
+
+      if (whisperAlpha > 0.01 && whisperText) {
+        ctx.font = getFont(400, 12);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = rgba(theme.accent, Math.min(1, whisperAlpha) * 0.90);
+        ctx.fillText(whisperText, W * 0.5, H - 96);
+      }
+
+      const orb = getOrbPos();
+      const nearOrb = exp < 0.1 && Math.hypot(mouseX - orb.x, mouseY - orb.y) < 30;
+      canvas.style.cursor = dragActive ? 'grabbing' : ((hoveredWinId || hoveredAction || nearOrb) ? 'pointer' : 'default');
+    }
+
+    // =========================================================================
+    // 7. INPUT EVENTS (Wheel Detent Switching + Middle-Click Close Active!)
+    // =========================================================================
+    window.addEventListener('mousemove', e => {
+      mouseX = e.clientX; mouseY = e.clientY; mouseIn = true;
+      if (Math.hypot(mouseX - lastMouseX, mouseY - lastMouseY) > 2) {
+        mouseMovedSinceWheel = true;
+        lastMouseX = mouseX;
+        lastMouseY = mouseY;
+      }
+      if (draggingWinId && !dragActive && Math.hypot(mouseX - dragStartX, mouseY - dragStartY) > 10) {
+        dragActive = true;
+      }
+    });
+    window.addEventListener('mouseleave', () => { mouseIn = false; });
+
+    window.addEventListener('wheel', e => {
+      if (expandSpring.val > 0.3 && windows.length > 0) {
+        rotateOrbitByWheel(e);
+      }
+    }, { passive: true });
+
+    window.addEventListener('mousedown', e => {
+      if (e.target.closest('.hud')) return;
+      if (e.button === 1) {
+        e.preventDefault();
+        // Middle click closes hovered star OR the currently focused front-center star!
+        const target = hoveredWinId ? windows.find(w => w.id === hoveredWinId) : getActiveWindow();
+        if (target && isOpenState) closeWindowById(target.id, mouseX, mouseY);
+        return;
+      }
+      if (e.button === 0) {
+        if (hoveredAction === 'clearAll') { clearAllWindows(); return; }
+        if (hoveredAction === 'restore') { restoreSnapshot(); return; }
+        if (hoveredWinId) {
+          draggingWinId = hoveredWinId;
+          dragStartX = e.clientX;
+          dragStartY = e.clientY;
+          dragActive = false;
+          return;
+        }
+        if (isOpenState && !hoveredWinId && !hoveredAction) {
+          isOpenState = false;
+        }
+      }
+    });
+
+    window.addEventListener('mouseup', e => {
+      if (e.button !== 0 || !draggingWinId) return;
+      if (dragActive) {
+        if (dragTargetWinId && dragTargetWinId !== draggingWinId) {
+          triggerSplitPair(draggingWinId, dragTargetWinId);
+        }
+      } else {
+        const w = windows.find(x => x.id === draggingWinId);
+        if (w) {
+          isOpenState = false;
+          orbPulse = 0.85;
+          showWhisper(`已切换 · ${w.fullPath}`);
+        }
+      }
+      draggingWinId = null;
+      dragActive = false;
+      dragTargetWinId = null;
+    });
+
+    window.addEventListener('keydown', e => {
+      if (e.altKey && (e.code === 'Backquote' || e.key === '`')) {
+        e.preventDefault();
+        isOpenState = !isOpenState;
+        return;
+      }
+      if (e.key === 'Escape') { isOpenState = false; return; }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { if (isOpenState) stepOrbitByKey(1); return; }
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { if (isOpenState) stepOrbitByKey(-1); return; }
+      if (e.key === 'Delete' && isOpenState) {
+        const target = hoveredWinId ? windows.find(w => w.id === hoveredWinId) : getActiveWindow();
+        if (target) closeWindowById(target.id);
+      }
+    });
+
+    document.querySelectorAll('.swatch').forEach(s => {
+      s.addEventListener('click', () => applyBackground(s.dataset.bg));
+    });
+    const btnWaveA = document.getElementById('btnWaveA');
+    btnWaveA.addEventListener('click', () => {
+      showWaveA = !showWaveA;
+      btnWaveA.classList.toggle('on', showWaveA);
+      btnWaveA.textContent = showWaveA ? '同屏 A 光波' : '仅看 B 独立态';
+    });
+    document.getElementById('btnAddWin').addEventListener('click', () => addMockWindow());
+    document.getElementById('btnToggleOpen').addEventListener('click', () => { isOpenState = !isOpenState; });
+
+    window.__setPreview = (opts) => {
+      if (opts.bg) applyBackground(opts.bg);
+      isOpenState = !!opts.open;
+      for (let i = 0; i < 65; i++) step(1 / 60);
+      renderFrame();
+    };
+
+    let lastTs = performance.now();
+    function loop(ts) {
+      const dt = clamp((ts - lastTs) / 1000, 0.001, 0.05);
+      lastTs = ts;
+      time += dt;
+      step(dt);
+      renderFrame();
+      requestAnimationFrame(loop);
+    }
+
+    const now = new Date();
+    document.getElementById('clockText').textContent =
+      String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+
+    applyBackground('obsidian');
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
