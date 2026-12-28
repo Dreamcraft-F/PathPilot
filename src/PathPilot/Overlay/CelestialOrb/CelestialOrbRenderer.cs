@@ -1,0 +1,1456 @@
+using PathPilot.Core.LiveExplorer;
+using PathPilot.Platform;
+using SkiaSharp;
+
+namespace PathPilot.Overlay.CelestialOrb;
+
+public enum OrbActionKind
+{
+    None,
+    ClearAll,
+    RestoreSession
+}
+
+/// <summary>
+/// 模块 B「在场星环 · Celestial Orb」原生 80fps SkiaSharp 渲染与交互引擎（1:1 复刻定稿沙盒）：
+/// - 休眠态：右下角倾斜微土星环，环绕 1..6 颗琥珀微卫星（数量 = 在场资源管理器数）；0 窗且无现场时 0 像素完全休眠；
+/// - 展开态：屏幕中央 0° 水平大倾角 3D 土星环 + 中央同心基座 + 丁达尔柔光柱 + 常驻浮空 3 列目录透视；
+/// - 交互：~17° 细腻飞轮阻尼滚轮（贴轨滑行、同步前方范围星点）、悬停直显不转环、左键切窗、中键/Delete 秒关回流光珠、拖拽双星左右 50/50 并排。
+/// </summary>
+public sealed class CelestialOrbRenderer : IDisposable
+{
+    public const float OrbRightInsetDip = 22f;
+    public const float OrbBottomInsetDip = 34f;
+    public const float OrbWakeRadiusDip = 24f;
+    public const float OrbPrewarmRadiusDip = 44f;
+
+    private const float BaseOrbitOffset = MathF.PI * 0.5f - 0.12f;
+    private const float HoverWakeDwellSec = 0.085f;
+    private const float DragThresholdPx = 10f;
+
+    private sealed class Spring
+    {
+        public float Val;
+        public float Vel;
+        public float Target;
+
+        public Spring(float initial = 0f)
+        {
+            Val = initial;
+            Target = initial;
+        }
+
+        public void Step(float stiffness, float damping, float dt)
+        {
+            var force = (Target - Val) * stiffness;
+            Vel = (Vel + force * dt) * MathF.Exp(-damping * dt);
+            Val += Vel * dt;
+        }
+    }
+
+    private sealed class NodeVisual
+    {
+        public float X;
+        public float Y;
+        public float Z;
+        public float Depth = 0.5f;
+        public float SlotAngle;
+        public float Angle;
+        public float Hover;
+    }
+
+    private sealed class ReturnPearl
+    {
+        public float T;
+        public float Sx, Sy, Cx, Cy, Tx, Ty;
+    }
+
+    private sealed record NodeHit(
+        string Key,
+        IntPtr Hwnd,
+        float X,
+        float Y,
+        float W,
+        float H,
+        float Cx,
+        float Cy,
+        float Z);
+
+    private sealed record ActionHit(
+        OrbActionKind Kind,
+        float X,
+        float Y,
+        float W,
+        float H);
+
+    private readonly record struct Cam3D(float Cx, float Cy, float Radius, float Pitch);
+    private readonly record struct ProjPoint(float X, float Y, float Z, float Scale, float Depth);
+
+    private readonly record struct OrbTheme(
+        bool Dark,
+        SKColor Primary,
+        SKColor Secondary,
+        SKColor Muted,
+        SKColor Accent,
+        SKColor Danger,
+        SKColor Veil,
+        SKColor Tint,
+        SKColor Beam);
+
+    private static readonly OrbTheme DarkThemeBase = new(
+        Dark: true,
+        Primary: new SKColor(242, 246, 252),
+        Secondary: new SKColor(164, 178, 198),
+        Muted: new SKColor(112, 126, 146),
+        Accent: new SKColor(244, 185, 66),
+        Danger: new SKColor(238, 122, 114),
+        Veil: new SKColor(8, 10, 15),
+        Tint: new SKColor(204, 222, 248),
+        Beam: new SKColor(192, 216, 248));
+
+    private static readonly OrbTheme LightThemeBase = new(
+        Dark: false,
+        Primary: new SKColor(22, 26, 35),
+        Secondary: new SKColor(92, 102, 118),
+        Muted: new SKColor(132, 142, 156),
+        Accent: new SKColor(196, 114, 0),
+        Danger: new SKColor(196, 72, 66),
+        Veil: new SKColor(246, 246, 243),
+        Tint: new SKColor(76, 104, 138),
+        Beam: new SKColor(88, 118, 154));
+
+    private readonly SKTypeface _tfRegular;
+    private readonly SKTypeface _tfMedium;
+    private readonly SKFont _fontPathParent;
+    private readonly SKFont _fontPathCurrent;
+    private readonly SKFont _fontGrid;
+    private readonly SKFont _fontAction;
+    private readonly SKFont _fontNodeNormal;
+    private readonly SKFont _fontNodeFocused;
+
+    private readonly SKPaint _fillPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
+    private readonly SKPaint _strokePaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke };
+    private readonly SKPaint _textPaint = new() { IsAntialias = true };
+    private readonly SKPaint _coneBlurPaint;
+    private readonly SKMaskFilter _coneBlurFilter;
+    private readonly SKPath _reusablePath = new();
+
+    private IReadOnlyList<LiveExplorerWindow> _windows = Array.Empty<LiveExplorerWindow>();
+    private readonly Dictionary<string, NodeVisual> _nodeVis = new(StringComparer.Ordinal);
+    private readonly List<ReturnPearl> _returnPearls = new();
+    private readonly List<NodeHit> _nodeHits = new();
+    private readonly List<ActionHit> _actionHits = new();
+
+    private readonly Spring _expandSpring = new(0f);
+    private readonly Spring _orbitRotation = new(0f);
+    private readonly Spring _stageFade = new(1f);
+    private readonly Spring _gazeX = new(0f);
+    private readonly Spring _gazeY = new(0f);
+
+    private bool _isDarkTheme = true;
+    private float _themeMix = 1f; // 1 = dark, 0 = light
+    private SKColor _adaptiveTint = DarkThemeBase.Tint;
+    private SKColor _adaptiveBeam = DarkThemeBase.Beam;
+    private bool _hasAdaptiveTint;
+
+    private bool _isOpen;
+    private bool _hasSavedSession;
+    private float _time;
+    private float _orbPulse;
+    private float _hoverWakeDwell;
+
+    private float _mouseX = -999f;
+    private float _mouseY = -999f;
+    private float _lastMoveX = -999f;
+    private float _lastMoveY = -999f;
+    private bool _mouseIn;
+    private bool _mouseMovedSinceWheel;
+
+    private bool _selectionIsHover;
+    private string? _selectedWinKey;
+    private string? _lastDisplayedWinKey;
+
+    private string? _hoveredWinKey;
+    private OrbActionKind _hoveredAction;
+
+    private string? _draggingWinKey;
+    private float _dragStartX;
+    private float _dragStartY;
+    private bool _dragActive;
+    private string? _dragTargetWinKey;
+
+    private string _whisperText = string.Empty;
+    private float _whisperAlpha;
+    private float _lastW = 1440f;
+    private float _lastH = 900f;
+
+    public bool IsDarkTheme
+    {
+        get => _isDarkTheme;
+        set => _isDarkTheme = value;
+    }
+
+    public bool IsOpen => _isOpen;
+    public bool HasAnyPresence => _windows.Count > 0 || _hasSavedSession;
+    public bool IsDragging => _dragActive;
+    public bool WantsPointerCursor =>
+        _hoveredWinKey != null ||
+        _hoveredAction != OrbActionKind.None ||
+        (_expandSpring.Val < 0.1f && HasAnyPresence && IsNearDormantOrb(_mouseX, _mouseY, _lastW, _lastH, OrbWakeRadiusDip));
+
+    public bool NeedsFullCanvas =>
+        _isOpen ||
+        _expandSpring.Val > 0.015f ||
+        _returnPearls.Count > 0 ||
+        _whisperAlpha > 0.01f;
+
+    public bool HasActiveAnimation =>
+        NeedsFullCanvas ||
+        _orbPulse > 0.01f ||
+        MathF.Abs(_expandSpring.Vel) > 0.005f ||
+        MathF.Abs(_orbitRotation.Vel) > 0.005f;
+
+    /// <summary>
+    /// 0 个在场窗口且无上次现场快照、无动画残留时返回 true，宿主持此可彻底停摆节拍器（0.00% CPU）。
+    /// </summary>
+    public bool IsCompletelyIdle => !HasAnyPresence && !NeedsFullCanvas && _orbPulse <= 0.005f;
+
+    public CelestialOrbRenderer()
+    {
+        _tfRegular = CreateUiTypeface(SKFontStyleWeight.Normal);
+        _tfMedium = CreateUiTypeface(SKFontStyleWeight.Medium);
+
+        _fontPathParent = new SKFont(_tfRegular, 13.5f) { Subpixel = true };
+        _fontPathCurrent = new SKFont(_tfMedium, 13.5f) { Subpixel = true };
+        _fontGrid = new SKFont(_tfRegular, 12.0f) { Subpixel = true };
+        _fontAction = new SKFont(_tfRegular, 12.0f) { Subpixel = true };
+        _fontNodeNormal = new SKFont(_tfMedium, 13.0f) { Subpixel = true };
+        _fontNodeFocused = new SKFont(_tfMedium, 14.5f) { Subpixel = true };
+
+        _coneBlurFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 11f);
+        _coneBlurPaint = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill,
+            MaskFilter = _coneBlurFilter
+        };
+    }
+
+    private static SKTypeface CreateUiTypeface(SKFontStyleWeight weight)
+    {
+        var style = new SKFontStyle((int)weight, (int)SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+        string[] candidates = { "Microsoft YaHei UI", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei" };
+        foreach (var name in candidates)
+        {
+            var tf = SKTypeface.FromFamilyName(name, style);
+            if (tf != null) return tf;
+        }
+        return SKTypeface.Default;
+    }
+
+    public static SKPoint GetOrbCenter(float width, float height)
+    {
+        return new SKPoint(width - OrbRightInsetDip, height - OrbBottomInsetDip);
+    }
+
+    public bool IsNearDormantOrb(float x, float y, float width, float height, float radius)
+    {
+        var c = GetOrbCenter(width, height);
+        var dx = x - c.X;
+        var dy = y - c.Y;
+        return dx * dx + dy * dy <= radius * radius;
+    }
+
+    public void SetAdaptiveBackdrop(BackdropPointSample sample)
+    {
+        _adaptiveTint = sample.Tint;
+        _adaptiveBeam = sample.Beam;
+        _hasAdaptiveTint = true;
+
+        if (sample.Luminance < 0.52f && !_isDarkTheme) _isDarkTheme = true;
+        else if (sample.Luminance > 0.62f && _isDarkTheme) _isDarkTheme = false;
+    }
+
+    public void SetLiveState(IReadOnlyList<LiveExplorerWindow> windows, bool hasSavedSession, bool pulseOnChange = false)
+    {
+        var prevCount = _windows.Count;
+        _windows = windows ?? Array.Empty<LiveExplorerWindow>();
+        _hasSavedSession = hasSavedSession;
+
+        var liveKeys = new HashSet<string>(_windows.Select(w => w.Key), StringComparer.Ordinal);
+        var staleKeys = _nodeVis.Keys.Where(k => !liveKeys.Contains(k)).ToList();
+        foreach (var sk in staleKeys) _nodeVis.Remove(sk);
+
+        if (_selectedWinKey != null && !liveKeys.Contains(_selectedWinKey))
+        {
+            _selectedWinKey = null;
+            _selectionIsHover = false;
+        }
+        if (_hoveredWinKey != null && !liveKeys.Contains(_hoveredWinKey))
+        {
+            _hoveredWinKey = null;
+        }
+        if (_draggingWinKey != null && !liveKeys.Contains(_draggingWinKey))
+        {
+            _draggingWinKey = null;
+            _dragActive = false;
+            _dragTargetWinKey = null;
+        }
+
+        if (_windows.Count == 0 && !_hasSavedSession)
+        {
+            _isOpen = false;
+        }
+
+        if (pulseOnChange && _windows.Count != prevCount)
+        {
+            _orbPulse = MathF.Max(_orbPulse, 0.85f);
+        }
+    }
+
+    public void Open()
+    {
+        if (!HasAnyPresence) return;
+        _isOpen = true;
+        _selectionIsHover = false;
+        _selectedWinKey = null;
+        _mouseMovedSinceWheel = false;
+    }
+
+    public void Close()
+    {
+        _isOpen = false;
+        _draggingWinKey = null;
+        _dragActive = false;
+        _dragTargetWinKey = null;
+    }
+
+    public void TriggerOrbPulse(float strength = 1.1f)
+    {
+        _orbPulse = MathF.Max(_orbPulse, strength);
+    }
+
+    public void ShowWhisper(string text)
+    {
+        _whisperText = text;
+        _whisperAlpha = 2.2f;
+    }
+
+    public void UpdatePointer(float x, float y, bool inside)
+    {
+        _mouseX = x;
+        _mouseY = y;
+        _mouseIn = inside;
+
+        if (inside)
+        {
+            var moveDist = Hypot(x - _lastMoveX, y - _lastMoveY);
+            if (moveDist > 2f)
+            {
+                _mouseMovedSinceWheel = true;
+                _lastMoveX = x;
+                _lastMoveY = y;
+            }
+
+            if (_draggingWinKey != null && !_dragActive &&
+                Hypot(x - _dragStartX, y - _dragStartY) > DragThresholdPx)
+            {
+                _dragActive = true;
+            }
+        }
+    }
+
+    public void HandleWheel(int delta)
+    {
+        if (_expandSpring.Val <= 0.25f || _windows.Count <= 1) return;
+        // ~17° (0.30 rad) 细腻连续滑行，触控板按 delta 比例推进，告别生硬切页感
+        var notches = Math.Clamp(-delta / 120f, -1.5f, 1.5f);
+        _selectionIsHover = false;
+        _selectedWinKey = null;
+        _hoveredWinKey = null;
+        _mouseMovedSinceWheel = false;
+        _orbitRotation.Target += notches * 0.30f;
+    }
+
+    public void StepOrbitByKey(int dir)
+    {
+        if (!_isOpen || _windows.Count <= 1) return;
+        var stepAng = (MathF.PI * 2f) / _windows.Count;
+        _selectionIsHover = false;
+        _selectedWinKey = null;
+        _hoveredWinKey = null;
+        _mouseMovedSinceWheel = false;
+        _orbitRotation.Target += dir * stepAng;
+    }
+
+    public bool IsPointInteractive(float x, float y, float width, float height)
+    {
+        if (_isOpen || _expandSpring.Val > 0.12f) return true;
+        return HasAnyPresence && IsNearDormantOrb(x, y, width, height, OrbWakeRadiusDip);
+    }
+
+    public void BeginLeftButtonDown(float x, float y, out OrbActionKind actionKind, out bool shouldCloseOverlay)
+    {
+        actionKind = OrbActionKind.None;
+        shouldCloseOverlay = false;
+
+        if (!_isOpen && HasAnyPresence && IsNearDormantOrb(x, y, _lastW, _lastH, OrbWakeRadiusDip))
+        {
+            Open();
+            return;
+        }
+
+        if (!_isOpen) return;
+
+        if (_hoveredAction != OrbActionKind.None)
+        {
+            actionKind = _hoveredAction;
+            return;
+        }
+
+        if (_hoveredWinKey != null)
+        {
+            _draggingWinKey = _hoveredWinKey;
+            _dragStartX = x;
+            _dragStartY = y;
+            _dragActive = false;
+            return;
+        }
+
+        shouldCloseOverlay = true;
+        Close();
+    }
+
+    public void EndLeftButtonUp(out LiveExplorerWindow? activateWindow, out (LiveExplorerWindow Left, LiveExplorerWindow Right)? splitPair)
+    {
+        activateWindow = null;
+        splitPair = null;
+
+        if (_draggingWinKey == null) return;
+
+        var dragged = _windows.FirstOrDefault(w => w.Key == _draggingWinKey);
+        if (_dragActive)
+        {
+            if (_dragTargetWinKey != null && _dragTargetWinKey != _draggingWinKey)
+            {
+                var target = _windows.FirstOrDefault(w => w.Key == _dragTargetWinKey);
+                if (dragged != null && target != null)
+                {
+                    splitPair = (dragged, target);
+                    _orbPulse = 1.1f;
+                    Close();
+                }
+            }
+        }
+        else if (dragged != null)
+        {
+            activateWindow = dragged;
+            _orbPulse = 0.85f;
+            Close();
+        }
+
+        _draggingWinKey = null;
+        _dragActive = false;
+        _dragTargetWinKey = null;
+    }
+
+    public LiveExplorerWindow? ResolveCloseTarget(out float originX, out float originY)
+    {
+        originX = _lastW * 0.5f;
+        originY = _lastH * 0.5f;
+        if (!_isOpen || _windows.Count == 0) return null;
+
+        LiveExplorerWindow? target = null;
+        if (_hoveredWinKey != null)
+        {
+            target = _windows.FirstOrDefault(w => w.Key == _hoveredWinKey);
+        }
+        target ??= GetActiveWindow();
+
+        if (target != null && _nodeVis.TryGetValue(target.Key, out var vis))
+        {
+            originX = vis.X;
+            originY = vis.Y;
+        }
+        return target;
+    }
+
+    public void SpawnReturnPearlToCenter(float sx, float sy)
+    {
+        var cam = Get3DCamera(_lastW, _lastH);
+        SpawnReturnPearl(sx, sy, cam.Cx, cam.Cy);
+    }
+
+    public void SpawnClearAllPearls()
+    {
+        var orb = GetOrbCenter(_lastW, _lastH);
+        foreach (var w in _windows)
+        {
+            if (_nodeVis.TryGetValue(w.Key, out var vis))
+            {
+                SpawnReturnPearl(vis.X, vis.Y, orb.X, orb.Y);
+            }
+            else
+            {
+                SpawnReturnPearl(_lastW * 0.5f, _lastH * 0.5f, orb.X, orb.Y);
+            }
+        }
+    }
+
+    private void SpawnReturnPearl(float sx, float sy, float tx, float ty)
+    {
+        _returnPearls.Add(new ReturnPearl
+        {
+            T = 0f,
+            Sx = sx,
+            Sy = sy,
+            Cx = Lerp(sx, tx, 0.5f) + (sy > _lastH * 0.5f ? -32f : 32f),
+            Cy = Lerp(sy, ty, 0.5f) - 22f,
+            Tx = tx,
+            Ty = ty
+        });
+    }
+
+    public void Step(float dt, float width, float height, out bool justOpenedByHover)
+    {
+        justOpenedByHover = false;
+        _lastW = MathF.Max(1f, width);
+        _lastH = MathF.Max(1f, height);
+        _time += dt;
+
+        var targetMix = _isDarkTheme ? 1f : 0f;
+        _themeMix = Lerp(_themeMix, targetMix, 1f - MathF.Exp(-7f * dt));
+
+        var orb = GetOrbCenter(_lastW, _lastH);
+        var dx = _mouseX - orb.X;
+        var dy = _mouseY - orb.Y;
+        var distOrb = Hypot(dx, dy);
+
+        var gazeMag = _mouseIn ? MathF.Min(1f, distOrb / 240f) * 3.5f : 0f;
+        var ang = MathF.Atan2(dy, dx);
+        _gazeX.Target = _mouseIn ? MathF.Cos(ang) * gazeMag : 0f;
+        _gazeY.Target = _mouseIn ? MathF.Sin(ang) * gazeMag : 0f;
+        _gazeX.Step(90f, 12f, dt);
+        _gazeY.Step(90f, 12f, dt);
+
+        if (!_isOpen && HasAnyPresence && _mouseIn && distOrb < OrbWakeRadiusDip)
+        {
+            _hoverWakeDwell += dt;
+            if (_hoverWakeDwell >= HoverWakeDwellSec)
+            {
+                _hoverWakeDwell = 0f;
+                Open();
+                justOpenedByHover = true;
+            }
+        }
+        else
+        {
+            _hoverWakeDwell = 0f;
+        }
+
+        _expandSpring.Target = _isOpen ? 1f : 0f;
+        _expandSpring.Step(125f, 15.5f, dt);
+        // 细腻飞轮阻尼（近临界阻尼零回弹抖动）
+        _orbitRotation.Step(42f, 12.6f, dt);
+        _stageFade.Step(95f, 14f, dt);
+        _orbPulse = MathF.Max(0f, _orbPulse - dt * 1.9f);
+
+        var cam = Get3DCamera(_lastW, _lastH);
+        var eased = EaseOutCubic(Math.Clamp(_expandSpring.Val, 0f, 1f));
+        var curRadius = cam.Radius * (0.28f + 0.72f * eased);
+        var n = _windows.Count;
+        var stepAng = (MathF.PI * 2f) / Math.Max(1, n);
+        var ka = 1f - MathF.Exp(-10f * dt);
+        var kh = 1f - MathF.Exp(-14f * dt);
+
+        for (var i = 0; i < n; i++)
+        {
+            var w = _windows[i];
+            var targetSlot = BaseOrbitOffset + i * stepAng;
+
+            if (!_nodeVis.TryGetValue(w.Key, out var vis))
+            {
+                vis = new NodeVisual
+                {
+                    X = orb.X,
+                    Y = orb.Y,
+                    SlotAngle = targetSlot,
+                    Angle = targetSlot + _orbitRotation.Val
+                };
+                _nodeVis[w.Key] = vis;
+            }
+
+            // 纯角度空间平滑：滚轮滑行时星点 100% 紧贴 3D 椭圆轨道，零切弦脱轨
+            vis.SlotAngle = Lerp(vis.SlotAngle, targetSlot, ka);
+            var curAngle = vis.SlotAngle + _orbitRotation.Val;
+            var proj = Project3DOrbit(curAngle, curRadius, cam.Pitch, cam.Cx, cam.Cy);
+
+            vis.X = Lerp(orb.X, proj.X, eased);
+            vis.Y = Lerp(orb.Y, proj.Y, eased);
+            vis.Z = proj.Z;
+            vis.Depth = proj.Depth;
+            vis.Angle = curAngle;
+
+            var isH = (_mouseMovedSinceWheel && _hoveredWinKey == w.Key) || _dragTargetWinKey == w.Key;
+            vis.Hover = Lerp(vis.Hover, isH ? 1f : 0f, kh);
+        }
+
+        _hoveredWinKey = null;
+        _hoveredAction = OrbActionKind.None;
+        _dragTargetWinKey = null;
+
+        if (_expandSpring.Val > 0.3f && _mouseIn)
+        {
+            foreach (var ah in _actionHits)
+            {
+                if (_mouseX >= ah.X && _mouseX <= ah.X + ah.W && _mouseY >= ah.Y && _mouseY <= ah.Y + ah.H)
+                {
+                    _hoveredAction = ah.Kind;
+                    break;
+                }
+            }
+
+            if (_hoveredAction == OrbActionKind.None && _nodeHits.Count > 0)
+            {
+                var sorted = _nodeHits.OrderByDescending(h => h.Z);
+                foreach (var nh in sorted)
+                {
+                    if (_mouseX >= nh.X && _mouseX <= nh.X + nh.W && _mouseY >= nh.Y && _mouseY <= nh.Y + nh.H)
+                    {
+                        if (_dragActive && nh.Key != _draggingWinKey)
+                        {
+                            _dragTargetWinKey = nh.Key;
+                        }
+                        else if (!_dragActive)
+                        {
+                            _hoveredWinKey = nh.Key;
+                            if (_mouseMovedSinceWheel)
+                            {
+                                _selectionIsHover = true;
+                                _selectedWinKey = nh.Key;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        var curActive = GetActiveWindow();
+        var curActiveKey = curActive?.Key;
+        if (curActiveKey != _lastDisplayedWinKey)
+        {
+            if (_lastDisplayedWinKey != null && curActiveKey != null)
+            {
+                _stageFade.Val = 0.35f;
+                _stageFade.Target = 1f;
+            }
+            _lastDisplayedWinKey = curActiveKey;
+        }
+
+        for (var i = _returnPearls.Count - 1; i >= 0; i--)
+        {
+            var p = _returnPearls[i];
+            p.T += dt * 2.6f;
+            if (p.T >= 1f)
+            {
+                _orbPulse = MathF.Max(_orbPulse, 1.15f);
+                _returnPearls.RemoveAt(i);
+            }
+        }
+
+        if (_whisperAlpha > 0f)
+        {
+            _whisperAlpha = MathF.Max(0f, _whisperAlpha - dt * 0.65f);
+        }
+    }
+
+    public void Render(SKCanvas canvas, float width, float height)
+    {
+        canvas.Clear(SKColors.Transparent);
+
+        var theme = ResolveTheme();
+        var exp = Math.Clamp(_expandSpring.Val, 0f, 1.15f);
+
+        if (exp > 0.03f)
+        {
+            RenderGrand3DOrbit(canvas, theme, exp, width, height);
+        }
+        else
+        {
+            _nodeHits.Clear();
+            _actionHits.Clear();
+        }
+
+        RenderReturnPearls(canvas, theme);
+        RenderDormantOrb(canvas, theme, exp, width, height);
+
+        if (_whisperAlpha > 0.01f && !string.IsNullOrEmpty(_whisperText))
+        {
+            _textPaint.Color = WithAlpha(theme.Accent, MathF.Min(1f, _whisperAlpha) * 0.92f);
+            DrawTextAligned(canvas, _whisperText, width * 0.5f, height - 74f, _fontAction, _textPaint, SKTextAlign.Center);
+        }
+    }
+
+    private LiveExplorerWindow? GetFrontRangeWindow()
+    {
+        if (_windows.Count == 0) return null;
+        var n = _windows.Count;
+        var stepAng = (MathF.PI * 2f) / n;
+        LiveExplorerWindow best = _windows[0];
+        var bestScore = float.NegativeInfinity;
+
+        for (var i = 0; i < n; i++)
+        {
+            var w = _windows[i];
+            var ang = _nodeVis.TryGetValue(w.Key, out var vis)
+                ? vis.Angle
+                : (BaseOrbitOffset + i * stepAng + _orbitRotation.Val);
+            var score = MathF.Sin(ang);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = w;
+            }
+        }
+        return best;
+    }
+
+    private LiveExplorerWindow? GetActiveWindow()
+    {
+        if (_windows.Count == 0) return null;
+        if (_selectionIsHover && _selectedWinKey != null)
+        {
+            var sw = _windows.FirstOrDefault(w => w.Key == _selectedWinKey);
+            if (sw != null) return sw;
+        }
+        return GetFrontRangeWindow();
+    }
+
+    private Cam3D Get3DCamera(float width, float height)
+    {
+        var cx = width * 0.5f;
+        var cy = height * 0.615f;
+        var radius = MathF.Min(width * 0.37f, 485f);
+        var pitch = 0.22f + MathF.Sin(_time * 0.42f) * 0.004f;
+        return new Cam3D(cx, cy, radius, pitch);
+    }
+
+    private static ProjPoint Project3DOrbit(float angle, float radius, float pitchRad, float cx, float cy)
+    {
+        var x0 = MathF.Cos(angle) * radius;
+        var z0 = MathF.Sin(angle) * radius;
+        var y1 = z0 * MathF.Sin(pitchRad);
+        var z1 = z0 * MathF.Cos(pitchRad);
+
+        const float fov = 1320f;
+        var persp = fov / (fov - z1);
+        var depth = Math.Clamp((z1 / MathF.Max(1f, radius) + 1f) * 0.5f, 0f, 1f);
+        return new ProjPoint(cx + x0 * persp, cy + y1 * persp, z1, persp, depth);
+    }
+
+    private void RenderDormantOrb(SKCanvas canvas, OrbTheme theme, float exp, float width, float height)
+    {
+        var fade = Math.Clamp(1f - exp * 1.25f, 0f, 1f);
+        if (fade <= 0.01f) return;
+
+        var hasOpen = _windows.Count > 0;
+        if (!hasOpen && !_hasSavedSession) return;
+
+        var orb = GetOrbCenter(width, height);
+        var cx = orb.X + _gazeX.Val;
+        var cy = orb.Y + _gazeY.Val;
+        var breath = MathF.Sin(_time * 1.5f) * 0.8f;
+        var pulse = _orbPulse;
+        const float tiltDeg = -25.2f;
+        var rx = 14.5f + breath + pulse * 6f;
+        var ry = 7.2f + breath * 0.35f + pulse * 3f;
+
+        if (!hasOpen && _hasSavedSession)
+        {
+            canvas.Save();
+            canvas.Translate(cx, cy);
+            canvas.RotateDegrees(tiltDeg);
+            using var dash = SKPathEffect.CreateDash(new[] { 2.5f, 3.2f }, 0f);
+            _strokePaint.Color = WithAlpha(theme.Accent, (0.55f + MathF.Sin(_time * 2.0f) * 0.16f) * fade);
+            _strokePaint.StrokeWidth = 1.0f;
+            _strokePaint.PathEffect = dash;
+            canvas.DrawOval(0f, 0f, rx * 0.82f, ry * 0.82f, _strokePaint);
+            _strokePaint.PathEffect = null;
+            canvas.Restore();
+            return;
+        }
+
+        var haloR = 18f + pulse * 12f;
+        using (var haloShader = SKShader.CreateRadialGradient(
+            new SKPoint(cx, cy),
+            haloR,
+            new[]
+            {
+                WithAlpha(theme.Tint, ((theme.Dark ? 0.24f : 0.16f) + pulse * 0.22f) * fade),
+                WithAlpha(theme.Tint, 0f)
+            },
+            new[] { 0f, 1f },
+            SKShaderTileMode.Clamp))
+        {
+            _fillPaint.Shader = haloShader;
+            canvas.DrawCircle(cx, cy, haloR, _fillPaint);
+            _fillPaint.Shader = null;
+        }
+
+        canvas.Save();
+        canvas.Translate(cx, cy);
+        canvas.RotateDegrees(tiltDeg);
+
+        var ovalRect = new SKRect(-rx, -ry, rx, ry);
+
+        // 后半环
+        _strokePaint.Color = WithAlpha(theme.Tint, (theme.Dark ? 0.20f : 0.28f) * fade);
+        _strokePaint.StrokeWidth = 0.85f;
+        _strokePaint.StrokeCap = SKStrokeCap.Butt;
+        canvas.DrawArc(ovalRect, 180f, 180f, false, _strokePaint);
+
+        // 中心光核
+        _fillPaint.Color = WithAlpha(theme.Primary, 0.90f * fade);
+        canvas.DrawCircle(0f, 0f, 2.4f + MathF.Sin(_time * 2.0f) * 0.28f + pulse * 1.1f, _fillPaint);
+
+        // 前半环
+        _strokePaint.Color = WithAlpha(theme.Tint, (theme.Dark ? 0.52f : 0.66f) * fade);
+        _strokePaint.StrokeWidth = 1.0f;
+        canvas.DrawArc(ovalRect, 0f, 180f, false, _strokePaint);
+
+        // 环绕微卫星（1..6 颗 = 在场资源管理器窗口数）
+        var satCount = Math.Min(6, _windows.Count);
+        for (var i = 0; i < satCount; i++)
+        {
+            var a = _time * 0.72f + (i * MathF.PI * 2f) / satCount;
+            var sx = MathF.Cos(a) * rx;
+            var sy = MathF.Sin(a) * ry;
+            var frontDepth = 0.55f + 0.45f * MathF.Sin(a);
+            var degEnd = a * 180f / MathF.PI;
+
+            _strokePaint.Color = WithAlpha(theme.Accent, 0.30f * frontDepth * fade);
+            _strokePaint.StrokeWidth = 0.9f;
+            canvas.DrawArc(ovalRect, degEnd - 18f, 18f, false, _strokePaint);
+
+            _fillPaint.Color = WithAlpha(theme.Accent, (0.58f + 0.40f * frontDepth) * fade);
+            canvas.DrawCircle(sx, sy, 1.15f + 0.40f * frontDepth, _fillPaint);
+        }
+
+        canvas.Restore();
+    }
+
+    private void RenderGrand3DOrbit(SKCanvas canvas, OrbTheme theme, float exp, float width, float height)
+    {
+        _nodeHits.Clear();
+        _actionHits.Clear();
+
+        var a = MathF.Min(1f, exp);
+        var eased = EaseOutCubic(a);
+        var cam = Get3DCamera(width, height);
+        var curR = cam.Radius * (0.28f + 0.72f * eased);
+        var activeWin = GetActiveWindow();
+
+        // 1. 静谧电影级径向暗幕/浅雾
+        var veilR = MathF.Max(width, height) * 0.74f;
+        using (var veilShader = SKShader.CreateRadialGradient(
+            new SKPoint(cam.Cx, cam.Cy - 40f),
+            veilR,
+            new[]
+            {
+                WithAlpha(theme.Veil, (theme.Dark ? 0.88f : 0.90f) * a),
+                WithAlpha(theme.Veil, (theme.Dark ? 0.76f : 0.78f) * a),
+                WithAlpha(theme.Veil, (theme.Dark ? 0.36f : 0.34f) * a)
+            },
+            new[] { 0f, 0.60f, 1f },
+            SKShaderTileMode.Clamp))
+        {
+            _fillPaint.Shader = veilShader;
+            canvas.DrawRect(0f, 0f, width, height, _fillPaint);
+            _fillPaint.Shader = null;
+        }
+
+        var auxPitch = cam.Pitch + 0.08f;
+        var auxR = curR * 0.88f;
+        var specAng = (_time * 0.40f) % (MathF.PI * 2f);
+
+        // === PASS 1: 后半轨道与后景星点 ===
+        Draw3DRingHalf(canvas, cam, auxR, auxPitch, false, (theme.Dark ? 0.10f : 0.13f) * a, 0.9f, 0.45f, theme.Tint, 0f);
+        Draw3DRingHalf(canvas, cam, curR * 0.94f, cam.Pitch, false, (theme.Dark ? 0.10f : 0.13f) * a, 0.8f, 0.45f, theme.Tint, 0f);
+        Draw3DRingHalf(canvas, cam, curR, cam.Pitch, false, (theme.Dark ? 0.34f : 0.42f) * a, 1.5f, 0.65f, theme.Tint, 0.18f);
+        Draw3DOrbitSpecular(canvas, theme, cam, curR, cam.Pitch, specAng, 0.65f, 0.45f * a, isFrontPass: false);
+
+        var backNodes = _windows
+            .Select(w => (Win: w, Vis: _nodeVis.TryGetValue(w.Key, out var v) ? v : null))
+            .Where(x => x.Vis != null && x.Vis.Z < 0f && !(_dragActive && _draggingWinKey == x.Win.Key))
+            .OrderBy(x => x.Vis!.Z);
+
+        foreach (var item in backNodes)
+        {
+            RenderNode(canvas, theme, item.Win, item.Vis!, cam, a, activeWin?.Key == item.Win.Key, _dragTargetWinKey == item.Win.Key, isDragged: false);
+        }
+
+        // === PASS 2: 中央同心基座 + 丁达尔柔光柱 + 常驻浮空目录 ===
+        RenderCentralLevitationStage(canvas, theme, cam, a, activeWin, height);
+
+        // === PASS 3: 前半轨道与前景星点 ===
+        Draw3DRingHalf(canvas, cam, auxR, auxPitch, true, (theme.Dark ? 0.13f : 0.16f) * a, 1.0f, 0.5f, theme.Tint, 0f);
+        Draw3DRingHalf(canvas, cam, curR * 0.94f, cam.Pitch, true, (theme.Dark ? 0.13f : 0.16f) * a, 0.85f, 0.5f, theme.Tint, 0f);
+        Draw3DRingHalf(canvas, cam, curR, cam.Pitch, true, (theme.Dark ? 0.48f : 0.56f) * a, 1.65f, 0.75f, theme.Tint, 0.32f);
+        Draw3DOrbitSpecular(canvas, theme, cam, curR, cam.Pitch, specAng, 0.65f, 0.62f * a, isFrontPass: true);
+
+        var frontNodes = _windows
+            .Select(w => (Win: w, Vis: _nodeVis.TryGetValue(w.Key, out var v) ? v : null))
+            .Where(x => x.Vis != null && x.Vis.Z >= 0f && !(_dragActive && _draggingWinKey == x.Win.Key))
+            .OrderBy(x => x.Vis!.Z);
+
+        foreach (var item in frontNodes)
+        {
+            RenderNode(canvas, theme, item.Win, item.Vis!, cam, a, activeWin?.Key == item.Win.Key, _dragTargetWinKey == item.Win.Key, isDragged: false);
+        }
+
+        // 拖拽并排连线与随手星点
+        if (_dragActive && _draggingWinKey != null)
+        {
+            if (_dragTargetWinKey != null)
+            {
+                var tgt = _nodeHits.FirstOrDefault(h => h.Key == _dragTargetWinKey);
+                if (tgt != null)
+                {
+                    using var dash = SKPathEffect.CreateDash(new[] { 4f, 5f }, 0f);
+                    _strokePaint.Color = WithAlpha(theme.Accent, 0.78f * a);
+                    _strokePaint.StrokeWidth = 1.4f;
+                    _strokePaint.PathEffect = dash;
+                    canvas.DrawLine(_mouseX, _mouseY, tgt.Cx, tgt.Cy, _strokePaint);
+                    _strokePaint.PathEffect = null;
+                }
+            }
+
+            var dw = _windows.FirstOrDefault(w => w.Key == _draggingWinKey);
+            if (dw != null && _nodeVis.TryGetValue(dw.Key, out var dv))
+            {
+                RenderNode(canvas, theme, dw, dv, cam, a, isFocused: true, isDropTarget: false, isDragged: true);
+            }
+        }
+    }
+
+    private void Draw3DRingHalf(
+        SKCanvas canvas,
+        Cam3D cam,
+        float radius,
+        float pitch,
+        bool isFrontHalf,
+        float baseAlpha,
+        float widthNear,
+        float widthFar,
+        SKColor color,
+        float glowStrength)
+    {
+        const int segs = 96;
+        var aStart = isFrontHalf ? 0f : MathF.PI;
+        var aEnd = isFrontHalf ? MathF.PI : MathF.PI * 2f;
+        var stepA = (aEnd - aStart) / segs;
+
+        _strokePaint.StrokeCap = SKStrokeCap.Butt;
+        for (var i = 0; i < segs; i++)
+        {
+            var a0 = aStart + i * stepA;
+            var a1 = a0 + stepA;
+            var p0 = Project3DOrbit(a0, radius, pitch, cam.Cx, cam.Cy);
+            var p1 = Project3DOrbit(a1, radius, pitch, cam.Cx, cam.Cy);
+            var d = (p0.Depth + p1.Depth) * 0.5f;
+            var depthAlpha = baseAlpha * (0.20f + 0.80f * MathF.Pow(d, 1.45f));
+            var lw = Lerp(widthFar, widthNear, MathF.Pow(d, 1.3f));
+
+            if (glowStrength > 0f && d > 0.50f)
+            {
+                _strokePaint.Color = WithAlpha(color, depthAlpha * glowStrength * (d - 0.50f) * 1.4f);
+                _strokePaint.StrokeWidth = lw + 4.5f;
+                canvas.DrawLine(p0.X, p0.Y, p1.X, p1.Y, _strokePaint);
+            }
+
+            _strokePaint.Color = WithAlpha(color, depthAlpha);
+            _strokePaint.StrokeWidth = lw;
+            canvas.DrawLine(p0.X, p0.Y, p1.X, p1.Y, _strokePaint);
+        }
+    }
+
+    private void Draw3DOrbitSpecular(
+        SKCanvas canvas,
+        OrbTheme theme,
+        Cam3D cam,
+        float radius,
+        float pitch,
+        float headAngle,
+        float arcLen,
+        float alpha,
+        bool isFrontPass)
+    {
+        const int steps = 28;
+        _strokePaint.StrokeCap = SKStrokeCap.Butt;
+        for (var i = 0; i < steps; i++)
+        {
+            var frac1 = (float)(i + 1) / steps;
+            var a0 = headAngle - arcLen * (1f - (float)i / steps);
+            var a1 = headAngle - arcLen * (1f - frac1);
+            var p0 = Project3DOrbit(a0, radius, pitch, cam.Cx, cam.Cy);
+            var p1 = Project3DOrbit(a1, radius, pitch, cam.Cx, cam.Cy);
+            if (((p0.Z + p1.Z) >= 0f) != isFrontPass) continue;
+
+            var d = (p0.Depth + p1.Depth) * 0.5f;
+            var tailFade = MathF.Pow(frac1, 1.9f);
+            _strokePaint.Color = WithAlpha(theme.Primary, alpha * tailFade * (0.35f + 0.65f * d));
+            _strokePaint.StrokeWidth = Lerp(0.9f, 2.0f, d);
+            canvas.DrawLine(p0.X, p0.Y, p1.X, p1.Y, _strokePaint);
+        }
+    }
+
+    private void RenderCentralLevitationStage(
+        SKCanvas canvas,
+        OrbTheme theme,
+        Cam3D cam,
+        float a,
+        LiveExplorerWindow? activeWin,
+        float height)
+    {
+        var cx = cam.Cx;
+        var cy = cam.Cy;
+        var stageY = cy - MathF.Min(205f, height * 0.245f);
+        var sf = Math.Clamp(_stageFade.Val, 0f, 1f);
+        var breath = 0.5f + 0.5f * MathF.Sin(_time * 1.45f);
+
+        // 1. 中央平面柔和反光池
+        canvas.Save();
+        canvas.Translate(cx, cy);
+        canvas.Scale(1f, MathF.Sin(cam.Pitch) * 1.35f);
+        var poolR = 128f + breath * 14f;
+        using (var poolShader = SKShader.CreateRadialGradient(
+            SKPoint.Empty,
+            poolR,
+            new[]
+            {
+                WithAlpha(theme.Beam, (theme.Dark ? 0.22f : 0.14f) * a),
+                WithAlpha(theme.Beam, (theme.Dark ? 0.08f : 0.05f) * a),
+                WithAlpha(theme.Beam, 0f)
+            },
+            new[] { 0f, 0.45f, 1f },
+            SKShaderTileMode.Clamp))
+        {
+            _fillPaint.Shader = poolShader;
+            canvas.DrawCircle(0f, 0f, poolR, _fillPaint);
+            _fillPaint.Shader = null;
+        }
+        canvas.Restore();
+
+        // 中央同心 3D 托盘细环
+        const float pedRx = 52f;
+        var pedRy = pedRx * MathF.Sin(cam.Pitch);
+        _strokePaint.Color = WithAlpha(theme.Tint, (theme.Dark ? 0.24f : 0.28f) * a);
+        _strokePaint.StrokeWidth = 0.85f;
+        canvas.DrawOval(cx, cy, pedRx, pedRy, _strokePaint);
+
+        _strokePaint.Color = WithAlpha(theme.Tint, (theme.Dark ? 0.10f : 0.13f) * a);
+        _strokePaint.StrokeWidth = 0.7f;
+        canvas.DrawOval(cx, cy, pedRx * 1.65f, pedRy * 1.65f, _strokePaint);
+
+        // 2. 羽化丁达尔体积光锥（零辅助硬线，纯柔和向上光幕承托上方浮空目录）
+        if (activeWin != null)
+        {
+            var coneTopY = stageY - 46f;
+            var coneBotY = cy;
+            const float topHalfW = 248f;
+            const float botHalfW = 36f;
+
+            _reusablePath.Reset();
+            _reusablePath.MoveTo(cx - botHalfW, coneBotY);
+            _reusablePath.LineTo(cx - topHalfW, coneTopY);
+            _reusablePath.LineTo(cx + topHalfW, coneTopY);
+            _reusablePath.LineTo(cx + botHalfW, coneBotY);
+            _reusablePath.Close();
+
+            var cPeak = (theme.Dark ? 0.095f : 0.062f) * a * sf;
+            using var coneShader = SKShader.CreateLinearGradient(
+                new SKPoint(cx, coneBotY),
+                new SKPoint(cx, coneTopY),
+                new[]
+                {
+                    WithAlpha(theme.Beam, cPeak * 1.15f),
+                    WithAlpha(theme.Beam, cPeak * 0.55f),
+                    WithAlpha(theme.Beam, cPeak * 0.16f),
+                    WithAlpha(theme.Beam, 0f)
+                },
+                new[] { 0f, 0.38f, 0.78f, 1f },
+                SKShaderTileMode.Clamp);
+            _coneBlurPaint.Shader = coneShader;
+            canvas.DrawPath(_reusablePath, _coneBlurPaint);
+            _coneBlurPaint.Shader = null;
+        }
+
+        // 3. 中央珍珠光核
+        _fillPaint.Color = WithAlpha(theme.Primary, (0.82f + breath * 0.14f) * a);
+        canvas.DrawCircle(cx, cy, 3.0f + breath * 0.5f, _fillPaint);
+
+        // 4. 常驻浮空目录透视（统一 13.5px 路径 + 12px 三列单色目录/文件）
+        if (activeWin != null)
+        {
+            var pa = a * sf;
+            var floatY = MathF.Sin(_time * 1.25f) * 1.8f;
+            var baseY = stageY + floatY;
+            var maxW = MathF.Min(520f, cam.Radius * 1.20f);
+
+            var pathY = baseY - 46f;
+            var parentStr = activeWin.ParentSegments.Count > 0
+                ? string.Join(" › ", activeWin.ParentSegments) + " › "
+                : string.Empty;
+            var parentW = string.IsNullOrEmpty(parentStr) ? 0f : MeasureText(_fontPathParent, parentStr);
+            var curW = MeasureText(_fontPathCurrent, activeWin.CurrentFolder);
+            var px = cx - (parentW + curW) * 0.5f;
+
+            if (!string.IsNullOrEmpty(parentStr))
+            {
+                _textPaint.Color = WithAlpha(theme.Secondary, 0.58f * pa);
+                DrawTextAligned(canvas, parentStr, px, pathY, _fontPathParent, _textPaint, SKTextAlign.Left);
+                px += parentW;
+            }
+
+            _textPaint.Color = WithAlpha(theme.Primary, 0.96f * pa);
+            DrawTextAligned(canvas, activeWin.CurrentFolder, px, pathY, _fontPathCurrent, _textPaint, SKTextAlign.Left);
+
+            var entries = activeWin.Entries;
+            const int cols = 3;
+            var colW = MathF.Min(164f, maxW / cols);
+            const float rowH = 26f;
+            var shownCount = Math.Min(9, entries.Count);
+            var remaining = activeWin.MoreCount + Math.Max(0, entries.Count - shownCount);
+            var totalSlots = shownCount + (remaining > 0 ? 1 : 0);
+
+            if (totalSlots > 0)
+            {
+                var actualCols = Math.Min(cols, totalSlots);
+                var startX = cx - (actualCols * colW) * 0.5f + 8f;
+                var gridTopY = baseY - 8f;
+
+                for (var i = 0; i < shownCount; i++)
+                {
+                    var item = entries[i];
+                    var c = i % cols;
+                    var r = i / cols;
+                    var ix = startX + c * colW;
+                    var iy = gridTopY + r * rowH;
+
+                    if (item.IsDirectory)
+                    {
+                        DrawFolderIcon(canvas, ix, iy - 5.5f, WithAlpha(theme.Primary, 0.72f * pa));
+                        _textPaint.Color = WithAlpha(theme.Primary, 0.88f * pa);
+                    }
+                    else
+                    {
+                        DrawFileIcon(canvas, ix, iy - 5.5f, WithAlpha(theme.Secondary, 0.58f * pa));
+                        _textPaint.Color = WithAlpha(theme.Secondary, 0.74f * pa);
+                    }
+
+                    var label = TruncateText(item.Name, _fontGrid, colW - 26f);
+                    DrawTextAligned(canvas, label, ix + 16f, iy, _fontGrid, _textPaint, SKTextAlign.Left);
+                }
+
+                if (remaining > 0)
+                {
+                    var c = shownCount % cols;
+                    var r = shownCount / cols;
+                    _textPaint.Color = WithAlpha(theme.Muted, 0.62f * pa);
+                    DrawTextAligned(canvas, $"+{remaining}", startX + c * colW + 4f, gridTopY + r * rowH, _fontGrid, _textPaint, SKTextAlign.Left);
+                }
+            }
+            else if (activeWin.IsSnapshotLoaded)
+            {
+                _textPaint.Color = WithAlpha(theme.Muted, 0.52f * pa);
+                DrawTextAligned(canvas, "空文件夹", cx, baseY + 6f, _fontGrid, _textPaint, SKTextAlign.Center);
+            }
+        }
+
+        // 5. 底部克制文字操作（位于最前星点标签下方安全距离）
+        var actY = height - 42f;
+        var acts = new List<(OrbActionKind Kind, string Label, SKColor Col)>(2);
+        if (_windows.Count > 0) acts.Add((OrbActionKind.ClearAll, "全部关闭", theme.Danger));
+        if (_hasSavedSession) acts.Add((OrbActionKind.RestoreSession, "恢复上次现场", theme.Accent));
+
+        if (acts.Count > 0)
+        {
+            const float sep = 28f;
+            var widths = acts.Select(it => MeasureText(_fontAction, it.Label)).ToArray();
+            var tot = widths.Sum() + Math.Max(0, acts.Count - 1) * sep;
+            var ax = cx - tot * 0.5f;
+
+            for (var i = 0; i < acts.Count; i++)
+            {
+                var it = acts[i];
+                var w = widths[i];
+                var isH = _hoveredAction == it.Kind;
+                _textPaint.Color = WithAlpha(isH ? it.Col : theme.Secondary, (isH ? 0.96f : 0.54f) * a);
+                DrawTextAligned(canvas, it.Label, ax, actY, _fontAction, _textPaint, SKTextAlign.Left);
+
+                if (isH)
+                {
+                    _strokePaint.Color = WithAlpha(it.Col, 0.82f * a);
+                    _strokePaint.StrokeWidth = 1.0f;
+                    canvas.DrawLine(ax, actY + 9f, ax + w, actY + 9f, _strokePaint);
+                }
+
+                _actionHits.Add(new ActionHit(it.Kind, ax - 8f, actY - 12f, w + 16f, 24f));
+                ax += w;
+
+                if (i < acts.Count - 1)
+                {
+                    _textPaint.Color = WithAlpha(theme.Muted, 0.34f * a);
+                    DrawTextAligned(canvas, "·", ax + 11f, actY, _fontAction, _textPaint, SKTextAlign.Left);
+                    ax += sep;
+                }
+            }
+        }
+    }
+
+    private void RenderNode(
+        SKCanvas canvas,
+        OrbTheme theme,
+        LiveExplorerWindow w,
+        NodeVisual vis,
+        Cam3D cam,
+        float a,
+        bool isFocused,
+        bool isDropTarget,
+        bool isDragged)
+    {
+        var nx = isDragged ? _mouseX : vis.X;
+        var ny = isDragged ? _mouseY : vis.Y;
+        var d = isDragged ? 1f : vis.Depth;
+        var h = MathF.Max(vis.Hover, isFocused ? 0.92f : 0f);
+        var depthAlpha = (0.46f + 0.54f * MathF.Pow(d, 0.9f)) * a;
+        var starR = (2.4f + 1.5f * d) + h * 1.1f;
+
+        // 星点光晕
+        var haloR = (14f + 10f * d) + h * 10f + (isDropTarget ? 8f : 0f);
+        var haloCol = isFocused || isDropTarget ? theme.Accent : theme.Tint;
+        using (var haloShader = SKShader.CreateRadialGradient(
+            new SKPoint(nx, ny),
+            haloR,
+            new[]
+            {
+                WithAlpha(haloCol, (0.18f + h * 0.28f) * depthAlpha),
+                WithAlpha(theme.Tint, 0f)
+            },
+            new[] { 0f, 1f },
+            SKShaderTileMode.Clamp))
+        {
+            _fillPaint.Shader = haloShader;
+            canvas.DrawCircle(nx, ny, haloR, _fillPaint);
+            _fillPaint.Shader = null;
+        }
+
+        if (isFocused || isDropTarget)
+        {
+            _strokePaint.Color = WithAlpha(theme.Accent, 0.62f * a);
+            _strokePaint.StrokeWidth = 1.0f;
+            canvas.DrawCircle(nx, ny, starR + 4.8f, _strokePaint);
+        }
+
+        _fillPaint.Color = WithAlpha(isFocused || isDropTarget ? theme.Accent : theme.Primary, (0.76f + h * 0.24f) * depthAlpha);
+        canvas.DrawCircle(nx, ny, starR, _fillPaint);
+
+        // 单行极简目录名（绝不冗余展示上一级副标题）
+        var relX = nx - cam.Cx;
+        var relY = ny - cam.Cy;
+        SKTextAlign align;
+        float lx, ly;
+        if (MathF.Abs(relX) > cam.Radius * 0.44f)
+        {
+            if (relX > 0f) { align = SKTextAlign.Left; lx = nx + 16f; ly = ny; }
+            else { align = SKTextAlign.Right; lx = nx - 16f; ly = ny; }
+        }
+        else
+        {
+            align = SKTextAlign.Center;
+            lx = nx;
+            ly = relY < 0f ? ny - 20f : ny + 22f;
+        }
+
+        var font = isFocused ? _fontNodeFocused : _fontNodeNormal;
+        font.Size = 12.5f + 1.8f * d + h * 0.6f;
+
+        var labelText = isDropTarget ? "松手左右 50/50 并排" : TruncateText(w.CurrentFolder, font, 168f);
+        var fw = MeasureText(font, labelText);
+        _textPaint.Color = WithAlpha(
+            isDropTarget ? theme.Accent : theme.Primary,
+            (isFocused || isDropTarget ? 0.98f : (0.60f + 0.34f * d)) * a);
+        DrawTextAligned(canvas, labelText, lx, ly, font, _textPaint, align);
+
+        if (!isDragged)
+        {
+            var hitW = MathF.Max(92f, fw + 34f);
+            var hitX = align == SKTextAlign.Left ? nx - 12f : (align == SKTextAlign.Right ? nx - hitW + 12f : nx - hitW * 0.5f);
+            var hitY = MathF.Min(ny, ly) - 16f;
+            var hitH = MathF.Abs(ly - ny) + 36f;
+            _nodeHits.Add(new NodeHit(w.Key, w.Hwnd, hitX, hitY, hitW, hitH, nx, ny, vis.Z));
+        }
+    }
+
+    private void RenderReturnPearls(SKCanvas canvas, OrbTheme theme)
+    {
+        foreach (var p in _returnPearls)
+        {
+            var t = EaseOutCubic(p.T);
+            var u = 1f - t;
+            var x = u * u * p.Sx + 2f * u * t * p.Cx + t * t * p.Tx;
+            var y = u * u * p.Sy + 2f * u * t * p.Cy + t * t * p.Ty;
+            var tPrev = MathF.Max(0f, t - 0.14f);
+            var up = 1f - tPrev;
+            var px = up * up * p.Sx + 2f * up * tPrev * p.Cx + tPrev * tPrev * p.Tx;
+            var py = up * up * p.Sy + 2f * up * tPrev * p.Cy + tPrev * tPrev * p.Ty;
+
+            _strokePaint.Color = WithAlpha(theme.Accent, 0.48f * (1f - t * 0.45f));
+            _strokePaint.StrokeWidth = 1.4f;
+            _strokePaint.StrokeCap = SKStrokeCap.Round;
+            canvas.DrawLine(px, py, x, y, _strokePaint);
+
+            _fillPaint.Color = WithAlpha(theme.Accent, 0.96f);
+            canvas.DrawCircle(x, y, 2.8f * (1f - t * 0.35f), _fillPaint);
+        }
+    }
+
+    private void DrawFolderIcon(SKCanvas canvas, float x, float y, SKColor color)
+    {
+        _reusablePath.Reset();
+        _reusablePath.MoveTo(x, y + 1.5f);
+        _reusablePath.LineTo(x + 4.0f, y + 1.5f);
+        _reusablePath.LineTo(x + 5.2f, y + 3.1f);
+        _reusablePath.LineTo(x + 11.2f, y + 3.1f);
+        _reusablePath.LineTo(x + 11.2f, y + 10.2f);
+        _reusablePath.LineTo(x, y + 10.2f);
+        _reusablePath.Close();
+
+        _strokePaint.Color = color;
+        _strokePaint.StrokeWidth = 1.15f;
+        _strokePaint.StrokeJoin = SKStrokeJoin.Round;
+        canvas.DrawPath(_reusablePath, _strokePaint);
+    }
+
+    private void DrawFileIcon(SKCanvas canvas, float x, float y, SKColor color)
+    {
+        _reusablePath.Reset();
+        _reusablePath.MoveTo(x + 1.2f, y + 1.0f);
+        _reusablePath.LineTo(x + 6.4f, y + 1.0f);
+        _reusablePath.LineTo(x + 9.2f, y + 3.8f);
+        _reusablePath.LineTo(x + 9.2f, y + 10.6f);
+        _reusablePath.LineTo(x + 1.2f, y + 10.6f);
+        _reusablePath.Close();
+
+        _strokePaint.Color = color;
+        _strokePaint.StrokeWidth = 1.05f;
+        _strokePaint.StrokeJoin = SKStrokeJoin.Round;
+        canvas.DrawPath(_reusablePath, _strokePaint);
+
+        _reusablePath.Reset();
+        _reusablePath.MoveTo(x + 6.2f, y + 1.0f);
+        _reusablePath.LineTo(x + 6.2f, y + 3.9f);
+        _reusablePath.LineTo(x + 9.2f, y + 3.9f);
+        canvas.DrawPath(_reusablePath, _strokePaint);
+    }
+
+    private float MeasureText(SKFont font, string text)
+    {
+        _textPaint.Typeface = font.Typeface;
+        _textPaint.TextSize = font.Size;
+        return _textPaint.MeasureText(text);
+    }
+
+    private void DrawTextAligned(
+        SKCanvas canvas,
+        string text,
+        float x,
+        float centerY,
+        SKFont font,
+        SKPaint paint,
+        SKTextAlign align)
+    {
+        var metrics = font.Metrics;
+        var baseline = centerY - (metrics.Ascent + metrics.Descent) * 0.5f;
+        var drawX = align switch
+        {
+            SKTextAlign.Center => x - MeasureText(font, text) * 0.5f,
+            SKTextAlign.Right => x - MeasureText(font, text),
+            _ => x
+        };
+        paint.Typeface = font.Typeface;
+        paint.TextSize = font.Size;
+        paint.SubpixelText = true;
+        canvas.DrawText(text, drawX, baseline, paint);
+    }
+
+    private string TruncateText(string text, SKFont font, float maxW)
+    {
+        if (string.IsNullOrEmpty(text) || MeasureText(font, text) <= maxW) return text;
+        var len = text.Length;
+        while (len > 3 && MeasureText(font, text[..len] + "…") > maxW)
+        {
+            len--;
+        }
+        return text[..len] + "…";
+    }
+
+    private static float Hypot(float dx, float dy) => MathF.Sqrt(dx * dx + dy * dy);
+
+    private OrbTheme ResolveTheme()
+    {
+        var baseT = LerpTheme(LightThemeBase, DarkThemeBase, _themeMix);
+        if (!_hasAdaptiveTint) return baseT;
+
+        return baseT with
+        {
+            Tint = LerpColor(baseT.Tint, _adaptiveTint, 0.55f),
+            Beam = LerpColor(baseT.Beam, _adaptiveBeam, 0.50f)
+        };
+    }
+
+    private static OrbTheme LerpTheme(OrbTheme a, OrbTheme b, float t) => new(
+        Dark: t >= 0.5f,
+        Primary: LerpColor(a.Primary, b.Primary, t),
+        Secondary: LerpColor(a.Secondary, b.Secondary, t),
+        Muted: LerpColor(a.Muted, b.Muted, t),
+        Accent: LerpColor(a.Accent, b.Accent, t),
+        Danger: LerpColor(a.Danger, b.Danger, t),
+        Veil: LerpColor(a.Veil, b.Veil, t),
+        Tint: LerpColor(a.Tint, b.Tint, t),
+        Beam: LerpColor(a.Beam, b.Beam, t));
+
+    private static SKColor LerpColor(SKColor a, SKColor b, float t) => new(
+        (byte)(a.Red + (b.Red - a.Red) * t),
+        (byte)(a.Green + (b.Green - a.Green) * t),
+        (byte)(a.Blue + (b.Blue - a.Blue) * t),
+        (byte)(a.Alpha + (b.Alpha - a.Alpha) * t));
+
+    private static SKColor WithAlpha(SKColor c, float alpha01)
+    {
+        var a = (byte)Math.Clamp((int)(alpha01 * 255f), 0, 255);
+        return c.WithAlpha(a);
+    }
+
+    private static float Lerp(float a, float b, float t) => a + (b - a) * t;
+    private static float EaseOutCubic(float t) => 1f - MathF.Pow(1f - Math.Clamp(t, 0f, 1f), 3f);
+
+    public void Dispose()
+    {
+        _coneBlurPaint.Dispose();
+        _coneBlurFilter.Dispose();
+        _reusablePath.Dispose();
+        _fillPaint.Dispose();
+        _strokePaint.Dispose();
+        _textPaint.Dispose();
+        _fontPathParent.Dispose();
+        _fontPathCurrent.Dispose();
+        _fontGrid.Dispose();
+        _fontAction.Dispose();
+        _fontNodeNormal.Dispose();
+        _fontNodeFocused.Dispose();
+        _tfRegular.Dispose();
+        _tfMedium.Dispose();
+    }
+}

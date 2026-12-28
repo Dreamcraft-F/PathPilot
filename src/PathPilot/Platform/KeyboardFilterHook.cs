@@ -23,6 +23,10 @@ public sealed class KeyboardFilterHook : IDisposable
     private readonly Action _onCopy;
     private readonly Action _onSelectAll;
     private readonly Action _onDelete;
+    private readonly Func<bool>? _isOrbOpen;
+    private readonly Action? _onOrbEscape;
+    private readonly Action? _onOrbDelete;
+    private readonly Action<int>? _onOrbArrow;
 
     private readonly NativeMethods.LowLevelKeyboardProc _proc;
     private IntPtr _hookId = IntPtr.Zero;
@@ -38,7 +42,11 @@ public sealed class KeyboardFilterHook : IDisposable
         Action onEscape,
         Action onCopy,
         Action onSelectAll,
-        Action onDelete)
+        Action onDelete,
+        Func<bool>? isOrbOpen = null,
+        Action? onOrbEscape = null,
+        Action? onOrbDelete = null,
+        Action<int>? onOrbArrow = null)
     {
         _shouldIntercept = shouldIntercept;
         _hasActionTarget = hasActionTarget;
@@ -51,6 +59,10 @@ public sealed class KeyboardFilterHook : IDisposable
         _onCopy = onCopy;
         _onSelectAll = onSelectAll;
         _onDelete = onDelete;
+        _isOrbOpen = isOrbOpen;
+        _onOrbEscape = onOrbEscape;
+        _onOrbDelete = onOrbDelete;
+        _onOrbArrow = onOrbArrow;
         _proc = HookCallback;
     }
 
@@ -68,8 +80,29 @@ public sealed class KeyboardFilterHook : IDisposable
 
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && wParam == (IntPtr)NativeMethods.WM_KEYDOWN && _shouldIntercept())
+        if (nCode >= 0 && wParam == (IntPtr)NativeMethods.WM_KEYDOWN)
         {
+            // 模块 B「在场星环」已展开时仅响应轻量 Esc / Delete / 方向键（零全局热键、零焦点抢夺）
+            if (_isOrbOpen?.Invoke() == true)
+            {
+                var ctrlB = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_CONTROL) & 0x8000) != 0;
+                var altB = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_MENU) & 0x8000) != 0;
+                var winB = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LWIN) & 0x8000) != 0 ||
+                           (NativeMethods.GetAsyncKeyState(NativeMethods.VK_RWIN) & 0x8000) != 0;
+                if (!ctrlB && !altB && !winB)
+                {
+                    var infoB = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
+                    var vkB = (int)infoB.vkCode;
+                    if (vkB == NativeMethods.VK_ESCAPE) { _onOrbEscape?.Invoke(); return (IntPtr)1; }
+                    if (vkB == NativeMethods.VK_DELETE) { _onOrbDelete?.Invoke(); return (IntPtr)1; }
+                    if (vkB == NativeMethods.VK_RIGHT || vkB == NativeMethods.VK_DOWN) { _onOrbArrow?.Invoke(1); return (IntPtr)1; }
+                    if (vkB == NativeMethods.VK_LEFT || vkB == NativeMethods.VK_UP) { _onOrbArrow?.Invoke(-1); return (IntPtr)1; }
+                }
+                return NativeMethods.CallNextHookEx(_hookId, nCode, wParam, lParam);
+            }
+
+            if (_shouldIntercept())
+            {
             // OverlayWindow 具备 WS_EX_NOACTIVATE，不能用依赖线程消息队列的 GetKeyState/GetKeyboardState，
             // 必须使用实时全局物理按键状态 GetAsyncKeyState，避免 Ctrl+C 漏判或误吞 Ctrl+S/Win+E。
             var ctrl = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_CONTROL) & 0x8000) != 0;
@@ -136,6 +169,7 @@ public sealed class KeyboardFilterHook : IDisposable
                     _onChar(sb[0]);
                     return (IntPtr)1;
                 }
+            }
             }
         }
 

@@ -9,6 +9,11 @@ public sealed record BackdropSampleResult(
     SKColor[] SegmentGlow,
     float AverageLuminance);
 
+public sealed record BackdropPointSample(
+    SKColor Tint,
+    SKColor Beam,
+    float Luminance);
+
 /// <summary>
 /// 7 段实时屏幕背景折射采样器（高性能单次 1px 窄条 BitBlt 版）：
 /// 仅需 1 次极小 1px 宽/高条带 BitBlt 即可取出整条边缘 7 段真实背景像素，
@@ -114,6 +119,53 @@ public sealed class BackdropLuminanceSampler : IDisposable
         catch
         {
             return CreateFallback();
+        }
+        finally
+        {
+            NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
+    /// <summary>
+    /// 单点高速背景折射采样（1×1 BitBlt），供模块 B「在场星环」自适应明暗底与彩色壁纸。
+    /// </summary>
+    public BackdropPointSample SamplePoint(int screenX, int screenY)
+    {
+        if (_disposed)
+        {
+            return new BackdropPointSample(new SKColor(204, 222, 248, 255), new SKColor(192, 216, 248, 255), 0.15f);
+        }
+
+        var screenDc = NativeMethods.GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero)
+        {
+            return new BackdropPointSample(new SKColor(204, 222, 248, 255), new SKColor(192, 216, 248, 255), 0.15f);
+        }
+
+        try
+        {
+            if (!EnsureStripBuffer(screenDc, 1, 1))
+            {
+                return new BackdropPointSample(new SKColor(204, 222, 248, 255), new SKColor(192, 216, 248, 255), 0.15f);
+            }
+
+            if (!NativeMethods.BitBlt(_memDc, 0, 0, 1, 1, screenDc, screenX, screenY, NativeMethods.SRCCOPY))
+            {
+                return new BackdropPointSample(new SKColor(204, 222, 248, 255), new SKColor(192, 216, 248, 255), 0.15f);
+            }
+
+            var px = Marshal.ReadInt32(_bits, 0);
+            var b = (byte)(px & 0xFF);
+            var g = (byte)((px >> 8) & 0xFF);
+            var r = (byte)((px >> 16) & 0xFF);
+            var lum = (float)((0.299 * r + 0.587 * g + 0.114 * b) / 255.0);
+
+            ComputeRefractedColors(r, g, b, lum, out var c0, out _, out var cg);
+            return new BackdropPointSample(c0.WithAlpha(255), cg.WithAlpha(255), lum);
+        }
+        catch
+        {
+            return new BackdropPointSample(new SKColor(204, 222, 248, 255), new SKColor(192, 216, 248, 255), 0.15f);
         }
         finally
         {

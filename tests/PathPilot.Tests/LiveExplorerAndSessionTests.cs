@@ -1,6 +1,8 @@
 using System.IO;
 using PathPilot.Core.LiveExplorer;
+using PathPilot.Overlay.CelestialOrb;
 using PathPilot.Storage;
+using SkiaSharp;
 using Xunit;
 
 namespace PathPilot.Tests;
@@ -117,6 +119,101 @@ public sealed class LiveExplorerAndSessionTests
         finally
         {
             var dir = Path.GetDirectoryName(tempFile);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public void CelestialOrbRenderer_IdlePowerState_OpenRenderAndFrontRangeWheelSync()
+    {
+        using var renderer = new CelestialOrbRenderer();
+
+        // 0 个窗口且无快照 -> 完全休眠（允许节拍器停摆 0% CPU）
+        renderer.SetLiveState(Array.Empty<LiveExplorerWindow>(), hasSavedSession: false);
+        Assert.True(renderer.IsCompletelyIdle);
+        Assert.False(renderer.HasAnyPresence);
+
+        // 0 个窗口但有上次现场快照 -> 保持微弱虚线环在线
+        renderer.SetLiveState(Array.Empty<LiveExplorerWindow>(), hasSavedSession: true);
+        Assert.False(renderer.IsCompletelyIdle);
+        Assert.True(renderer.HasAnyPresence);
+
+        // 注入 3 个在场资源管理器窗口，展开并逐帧模拟 + 离屏 Skia 渲染验证无异常
+        var wins = new[]
+        {
+            LiveExplorerWindow.Create(new IntPtr(101), @"D:\Workspace\Projects\PathPilot"),
+            LiveExplorerWindow.Create(new IntPtr(102), @"D:\Workspace\Notes\函数式编程"),
+            LiveExplorerWindow.Create(new IntPtr(103), @"C:\Users\dream\Downloads")
+        };
+        wins[0].Entries = new[] { new LiveExplorerEntry("src", true), new LiveExplorerEntry("README.md", false) };
+        wins[0].IsSnapshotLoaded = true;
+
+        renderer.SetLiveState(wins, hasSavedSession: false);
+        renderer.Open();
+        Assert.True(renderer.IsOpen);
+        Assert.True(renderer.NeedsFullCanvas);
+
+        for (var i = 0; i < 45; i++)
+        {
+            renderer.Step(1f / 60f, 1440f, 900f, out _);
+        }
+
+        using var surface = SKSurface.Create(new SKImageInfo(1440, 900, SKColorType.Bgra8888, SKAlphaType.Premul));
+        Assert.NotNull(surface);
+        renderer.Render(surface!.Canvas, 1440f, 900f);
+
+        var dumpDir = Environment.GetEnvironmentVariable("PATHPILOT_DUMP_ORB_DIR");
+        if (!string.IsNullOrWhiteSpace(dumpDir))
+        {
+            Directory.CreateDirectory(dumpDir);
+            using (var darkImg = surface.Snapshot())
+            using (var darkData = darkImg.Encode(SKEncodedImageFormat.Png, 100))
+            using (var fs = File.OpenWrite(Path.Combine(dumpDir, "skia_orb_dark.png")))
+                darkData.SaveTo(fs);
+
+            renderer.IsDarkTheme = false;
+            for (var i = 0; i < 60; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+            renderer.Render(surface.Canvas, 1440f, 900f);
+            using (var lightImg = surface.Snapshot())
+            using (var lightData = lightImg.Encode(SKEncodedImageFormat.Png, 100))
+            using (var fs = File.OpenWrite(Path.Combine(dumpDir, "skia_orb_light.png")))
+                lightData.SaveTo(fs);
+
+            renderer.IsDarkTheme = true;
+            for (var i = 0; i < 60; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+            renderer.Render(surface.Canvas, 1440f, 900f);
+        }
+
+        // 验证初始焦点星点可解析关闭目标
+        var targetBefore = renderer.ResolveCloseTarget(out _, out _);
+        Assert.NotNull(targetBefore);
+        Assert.Equal(wins[0].Hwnd, targetBefore!.Hwnd);
+
+        // 细腻滚轮多次推进后，当前前方视野范围内的焦点应顺滑切换至相邻星点
+        for (var k = 0; k < 7; k++) renderer.HandleWheel(-120);
+        for (var i = 0; i < 90; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        renderer.Render(surface.Canvas, 1440f, 900f);
+
+        var targetAfter = renderer.ResolveCloseTarget(out _, out _);
+        Assert.NotNull(targetAfter);
+        Assert.NotEqual(targetBefore.Hwnd, targetAfter!.Hwnd);
+
+        // 验证 SettingsStore 持久化构造者双模块独立开关
+        var settingsFile = Path.Combine(Path.GetTempPath(), "PathPilot_Settings_" + Guid.NewGuid().ToString("N"), "settings.json");
+        try
+        {
+            var store = new SettingsStore(settingsFile);
+            store.Save(new AppSettings { EnableFluidWave = false, EnableCelestialOrb = true });
+            var loaded = store.Load();
+            Assert.False(loaded.EnableFluidWave);
+            Assert.True(loaded.EnableCelestialOrb);
+        }
+        finally
+        {
+            var dir = Path.GetDirectoryName(settingsFile);
             if (!string.IsNullOrEmpty(dir))
             {
                 try { Directory.Delete(dir, recursive: true); } catch { }

@@ -10,9 +10,11 @@ using PathPilot.Core.Commands;
 using PathPilot.Core.Deletion;
 using PathPilot.Core.Dwell;
 using PathPilot.Core.Filtering;
+using PathPilot.Core.LiveExplorer;
 using PathPilot.Core.Models;
 using PathPilot.Core.Validation;
 using PathPilot.Overlay;
+using PathPilot.Overlay.CelestialOrb;
 using PathPilot.Overlay.FluidWave;
 using PathPilot.Platform;
 using PathPilot.Storage;
@@ -47,9 +49,14 @@ public partial class App : System.Windows.Application
     private readonly LocalLcaClusterer _clusterer = new();
     private readonly TerminalLauncher _terminalLauncher = new();
     private readonly StartupManager _startupManager = new();
+    private readonly DirectorySnapshotReader _snapshotReader = new();
+    private SessionSnapshotStore? _sessionStore;
+    private LiveExplorerService? _liveExplorerService;
 
     private FluidWaveRenderer? _renderer;
     private OverlayWindow? _overlayWindow;
+    private CelestialOrbRenderer? _orbRenderer;
+    private CelestialOrbWindow? _orbWindow;
     private TrayMenuWindow? _trayMenu;
     private KeyboardFilterHook? _keyboardHook;
     private WinForms.NotifyIcon? _trayIcon;
@@ -126,8 +133,14 @@ public partial class App : System.Windows.Application
 
         _explorerMonitor = new ExplorerMonitor(_shellInterop, Dispatcher);
         _explorerMonitor.ExplorerLocationChanged += OnExplorerLocationChanged;
+        _explorerMonitor.LiveWindowsChanged += OnLiveExplorerWindowsChanged;
 
-        // 3. 初始化活体光波渲染器（锁定最优雅的 7 段实时背景折射渐变 + 并流光丝，零冗余配置负担）
+        // 2.5 初始化模块 B「在场资源管理器与现场守护」服务（固定单槽 < 2KB 快照）
+        _sessionStore = new SessionSnapshotStore();
+        _liveExplorerService = new LiveExplorerService(_shellInterop, _snapshotReader, _sessionStore);
+        _liveExplorerService.LiveStateUpdated += OnLiveExplorerStateUpdated;
+
+        // 3. 初始化模块 A「活体光波」渲染器与原生零拷贝宿主窗口
         _renderer = new FluidWaveRenderer
         {
             Dock = _settings.Dock,
@@ -151,6 +164,19 @@ public partial class App : System.Windows.Application
         _overlayWindow.SearchQueryChanged += RebuildWaveFromCache;
         _overlayWindow.WaveExpanded += () => TriggerBackgroundExistenceSync(force: false);
 
+        // 3.5 初始化模块 B「在场星环」3D 土星环渲染器与原生零拷贝宿主窗口
+        _orbRenderer = new CelestialOrbRenderer
+        {
+            IsDarkTheme = NativeMethods.IsWindowsDarkMode()
+        };
+        _orbWindow = new CelestialOrbWindow(_orbRenderer);
+        _orbWindow.OrbOpened += OnOrbOpened;
+        _orbWindow.WindowActivateRequested += OnLiveWindowActivateRequested;
+        _orbWindow.WindowCloseRequested += OnLiveWindowCloseRequested;
+        _orbWindow.SplitTileRequested += OnLiveSplitTileRequested;
+        _orbWindow.ClearAllRequested += OnLiveClearAllRequested;
+        _orbWindow.RestoreSessionRequested += OnLiveRestoreSessionRequested;
+
         // 4. 先立刻展示已落库记录抢跑首帧，后台延迟执行路径存在性校验与首次空库导入，最大化冷启动速度
         _cachedValidRecords = _repository.GetActiveRecords(300);
         RebuildWaveFromCache(string.Empty);
@@ -163,9 +189,9 @@ public partial class App : System.Windows.Application
         _existenceTimer.Tick += (_, _) => TriggerBackgroundExistenceSync(force: true);
         _existenceTimer.Start();
 
-        // 5. 启动无焦点光波键盘钩子（盲打英文/拼音/终端指令 + Ctrl+A全选 + Ctrl+C复制 + Delete精准删除）
+        // 5. 启动无焦点键盘过滤器（模块 A 展开盲打/复制/删除；模块 B 展开仅轻量 Esc/Delete/方向键，零全局热键）
         _keyboardHook = new KeyboardFilterHook(
-            shouldIntercept: () => _renderer.IsExpanded && _renderer.IsCursorInWaveArea,
+            shouldIntercept: () => _settings.EnableFluidWave && (_orbWindow?.IsOrbOpen != true) && _renderer.IsExpanded && _renderer.IsCursorInWaveArea,
             hasActionTarget: () => _renderer.WantsPointerCursor,
             isSelectAllActive: () => _renderer.IsSelectAllActive,
             isSearchEmpty: () => string.IsNullOrEmpty(_renderer.SearchQuery),
@@ -175,21 +201,35 @@ public partial class App : System.Windows.Application
             onEscape: () => _overlayWindow.DispatchSearchClear(),
             onCopy: () => _overlayWindow.DispatchCopyHovered(),
             onSelectAll: () => _overlayWindow.DispatchSelectAll(),
-            onDelete: () => _overlayWindow.DispatchDeleteHovered());
+            onDelete: () => _overlayWindow.DispatchDeleteHovered(),
+            isOrbOpen: () => _settings.EnableCelestialOrb && (_orbWindow?.IsOrbOpen == true),
+            onOrbEscape: () => _orbWindow?.DispatchEscape(),
+            onOrbDelete: () => _orbWindow?.DispatchDeleteActive(),
+            onOrbArrow: dir => _orbWindow?.DispatchArrowStep(dir));
         _keyboardHook.Start();
 
         SetupTrayIcon();
         SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
+        SystemEvents.SessionEnding += OnSystemSessionEnding;
 
+        _overlayWindow.SetModuleEnabled(_settings.EnableFluidWave);
         _overlayWindow.Show();
-        _explorerMonitor.Start();
-        _renderer.TriggerRipple(0.5f, 1.0f);
 
-        // 延迟 900ms 在后台启动首次空库扫描、存在性校验与异步自启状态读取，不抢占开机首帧
+        _orbWindow.SetModuleEnabled(_settings.EnableCelestialOrb);
+        _orbWindow.Show();
+
+        _explorerMonitor.Start();
+        if (_settings.EnableFluidWave)
+        {
+            _renderer.TriggerRipple(0.5f, 1.0f);
+        }
+
+        // 延迟 900ms 在后台启动首次空库扫描、在场窗口首扫、存在性校验与异步自启状态读取，不抢占开机首帧
         _ = Task.Run(async () =>
         {
             await Task.Delay(900);
             _cachedAutostartStatus = _startupManager.GetStatus();
+            await RefreshLiveExplorerAsync(includeSnapshots: true, pulseOnChange: false);
             await Dispatcher.InvokeAsync(() =>
             {
                 InitializeRecordsIfEmptyAsync();
@@ -437,6 +477,8 @@ public partial class App : System.Windows.Application
     private void SetupTrayIcon()
     {
         _trayMenu = new TrayMenuWindow();
+        _trayMenu.WaveModuleToggled += ToggleWaveModule;
+        _trayMenu.OrbModuleToggled += ToggleOrbModule;
         _trayMenu.DockSelected += SwitchDock;
         _trayMenu.DropActionSelected += SwitchDropAction;
         _trayMenu.AutostartToggled += ToggleAutostartSingle;
@@ -449,7 +491,7 @@ public partial class App : System.Windows.Application
             Visible = true
         };
 
-        // 左键或右键点击托盘图标均弹出极简现代 4 行悬浮卡片，彻底告别 Win98 ContextMenuStrip
+        // 左键或右键点击托盘图标均弹出极简现代悬浮卡片，彻底告别 Win98 ContextMenuStrip
         _trayIcon.MouseUp += (_, e) =>
         {
             if (e.Button is WinForms.MouseButtons.Left or WinForms.MouseButtons.Right)
@@ -462,7 +504,12 @@ public partial class App : System.Windows.Application
                         _trayMenu.Hide();
                         return;
                     }
-                    _trayMenu.ShowNearCursor(_settings.Dock, _settings.FileDropAction, _cachedAutostartStatus.IsEnabled);
+                    _trayMenu.ShowNearCursor(
+                        _settings.EnableFluidWave,
+                        _settings.EnableCelestialOrb,
+                        _settings.Dock,
+                        _settings.FileDropAction,
+                        _cachedAutostartStatus.IsEnabled);
                     _ = Task.Run(() =>
                     {
                         var fresh = _startupManager.GetStatus();
@@ -476,6 +523,136 @@ public partial class App : System.Windows.Application
                 });
             }
         };
+    }
+
+    private void ToggleWaveModule(bool enabled)
+    {
+        _settings.EnableFluidWave = enabled;
+        _settingsStore?.Save(_settings);
+        _overlayWindow?.SetModuleEnabled(enabled);
+        if (enabled)
+        {
+            _renderer?.TriggerRipple(0.5f, 1.0f);
+        }
+    }
+
+    private void ToggleOrbModule(bool enabled)
+    {
+        _settings.EnableCelestialOrb = enabled;
+        _settingsStore?.Save(_settings);
+        _orbWindow?.SetModuleEnabled(enabled);
+        if (enabled)
+        {
+            _ = RefreshLiveExplorerAsync(includeSnapshots: true, pulseOnChange: true);
+        }
+    }
+
+    private void OnLiveExplorerWindowsChanged()
+    {
+        if (!_settings.EnableCelestialOrb) return;
+        _ = RefreshLiveExplorerAsync(includeSnapshots: _orbWindow?.IsOrbOpen == true, pulseOnChange: true);
+    }
+
+    private void OnOrbOpened()
+    {
+        _ = RefreshLiveExplorerAsync(includeSnapshots: true, pulseOnChange: false);
+    }
+
+    private async Task RefreshLiveExplorerAsync(bool includeSnapshots, bool pulseOnChange)
+    {
+        if (_liveExplorerService == null) return;
+        try
+        {
+            var prevCount = _liveExplorerService.CurrentWindows.Count;
+            var wins = await _liveExplorerService.RefreshAsync(includeSnapshots);
+            _explorerMonitor?.RegisterKnownExplorerHwnds(wins.Select(w => w.Hwnd));
+            if (pulseOnChange && wins.Count != prevCount)
+            {
+                await Dispatcher.InvokeAsync(() => _orbRenderer?.TriggerOrbPulse(0.85f));
+            }
+        }
+        catch
+        {
+            // ignore background refresh error
+        }
+    }
+
+    private void OnLiveExplorerStateUpdated(IReadOnlyList<LiveExplorerWindow> windows, bool hasSavedSession)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            _orbWindow?.NotifyLiveStateUpdated(windows, hasSavedSession, pulseOnChange: false);
+        });
+    }
+
+    private void OnLiveWindowActivateRequested(LiveExplorerWindow win)
+    {
+        if (_liveExplorerService == null) return;
+        if (_liveExplorerService.ActivateWindow(win.Hwnd))
+        {
+            _orbWindow?.ShowWhisper($"已切换 · {win.DisplayPath}");
+        }
+        else
+        {
+            _ = RefreshLiveExplorerAsync(includeSnapshots: true, pulseOnChange: false);
+        }
+    }
+
+    private void OnLiveWindowCloseRequested(LiveExplorerWindow win)
+    {
+        if (_liveExplorerService == null) return;
+        _liveExplorerService.CloseWindow(win.Hwnd);
+        _orbWindow?.ShowWhisper($"已关闭 · {win.DisplayPath}");
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(240);
+            await RefreshLiveExplorerAsync(includeSnapshots: true, pulseOnChange: false);
+        });
+    }
+
+    private void OnLiveSplitTileRequested(LiveExplorerWindow left, LiveExplorerWindow right)
+    {
+        if (_liveExplorerService == null) return;
+        if (_liveExplorerService.TileSideBySide(left.Hwnd, right.Hwnd))
+        {
+            _orbWindow?.ShowWhisper($"左右 50/50 并排 · {left.CurrentFolder} ⇄ {right.CurrentFolder}");
+        }
+    }
+
+    private void OnLiveClearAllRequested()
+    {
+        if (_liveExplorerService == null) return;
+        var count = _liveExplorerService.ClearAllWindows();
+        if (count > 0)
+        {
+            _orbWindow?.ShowWhisper($"已全部关闭 {count} 个资源管理器 · 现场已留存");
+        }
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(320);
+            await RefreshLiveExplorerAsync(includeSnapshots: false, pulseOnChange: false);
+        });
+    }
+
+    private async void OnLiveRestoreSessionRequested()
+    {
+        if (_liveExplorerService == null) return;
+        var opened = await _liveExplorerService.RestoreLastSessionAsync();
+        if (opened > 0)
+        {
+            _orbWindow?.ShowWhisper($"已还原 {opened} 个资源管理器现场");
+        }
+        else
+        {
+            _orbWindow?.ShowWhisper("上次现场中的目录已不存在");
+        }
+    }
+
+    private void OnSystemSessionEnding(object sender, SessionEndingEventArgs e)
+    {
+        _liveExplorerService?.SaveCurrentSessionSnapshot();
     }
 
     private void SwitchDock(DockEdge edge)
@@ -646,6 +823,7 @@ public partial class App : System.Windows.Application
     protected override void OnExit(ExitEventArgs e)
     {
         SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
+        SystemEvents.SessionEnding -= OnSystemSessionEnding;
         _existenceTimer?.Stop();
         _explorerMonitor?.Dispose();
         _dwellTracker?.Dispose();
@@ -659,6 +837,8 @@ public partial class App : System.Windows.Application
             _trayIcon.Dispose();
         }
         _trayMenu?.Close();
+        _orbWindow?.Close();
+        _orbRenderer?.Dispose();
         _overlayWindow?.Close();
         _renderer?.Dispose();
         _shellInterop?.Dispose();

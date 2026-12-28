@@ -17,11 +17,15 @@ namespace PathPilot.Overlay;
 /// </summary>
 public partial class TrayMenuWindow : Window
 {
+    private bool _enableWave = true;
+    private bool _enableOrb = true;
     private DockEdge _dock = DockEdge.Right;
     private FileDropAction _dropAction = FileDropAction.Move;
     private bool _autostartEnabled;
     private bool _isDark;
 
+    public event Action<bool>? WaveModuleToggled;
+    public event Action<bool>? OrbModuleToggled;
     public event Action<DockEdge>? DockSelected;
     public event Action<FileDropAction>? DropActionSelected;
     public event Action? AutostartToggled;
@@ -37,8 +41,15 @@ public partial class TrayMenuWindow : Window
         };
     }
 
-    public void ShowNearCursor(DockEdge dock, FileDropAction dropAction, bool autostartEnabled)
+    public void ShowNearCursor(
+        bool enableWave,
+        bool enableOrb,
+        DockEdge dock,
+        FileDropAction dropAction,
+        bool autostartEnabled)
     {
+        _enableWave = enableWave;
+        _enableOrb = enableOrb;
         _dock = dock;
         _dropAction = dropAction;
         _autostartEnabled = autostartEnabled;
@@ -89,14 +100,19 @@ public partial class TrayMenuWindow : Window
 
         CardBorder.Background = bg;
         CardBorder.BorderBrush = border;
+        LblModules.Foreground = textPrimary;
         LblDock.Foreground = textPrimary;
         LblDrop.Foreground = textPrimary;
         LblAutostart.Foreground = textPrimary;
         TxtExit.Foreground = textMuted;
         DividerLine.Fill = divider;
 
+        ModulesPillTrack.Background = pillTrack;
         DockPillTrack.Background = pillTrack;
         DropPillTrack.Background = pillTrack;
+
+        StylePill(BtnModWave, TxtModWave, _enableWave, pillActiveBg, pillActiveFg, textMuted);
+        StylePill(BtnModOrb, TxtModOrb, _enableOrb, pillActiveBg, pillActiveFg, textMuted);
 
         StylePill(BtnDockLeft, TxtDockLeft, _dock == DockEdge.Left, pillActiveBg, pillActiveFg, textMuted);
         StylePill(BtnDockRight, TxtDockRight, _dock == DockEdge.Right, pillActiveBg, pillActiveFg, textMuted);
@@ -133,6 +149,20 @@ public partial class TrayMenuWindow : Window
         var brush = new SolidColorBrush(WpfColor.FromArgb(a, r, g, b));
         brush.Freeze();
         return brush;
+    }
+
+    private void OnModWaveClick(object sender, MouseButtonEventArgs e)
+    {
+        _enableWave = !_enableWave;
+        ApplyThemeAndState();
+        WaveModuleToggled?.Invoke(_enableWave);
+    }
+
+    private void OnModOrbClick(object sender, MouseButtonEventArgs e)
+    {
+        _enableOrb = !_enableOrb;
+        ApplyThemeAndState();
+        OrbModuleToggled?.Invoke(_enableOrb);
     }
 
     private void OnDockLeftClick(object sender, MouseButtonEventArgs e)

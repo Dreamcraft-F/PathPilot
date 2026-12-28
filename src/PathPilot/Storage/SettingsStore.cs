@@ -13,6 +13,8 @@ public enum FileDropAction
 
 public sealed class AppSettings
 {
+    public bool EnableFluidWave { get; set; } = true;
+    public bool EnableCelestialOrb { get; set; } = true;
     public DockEdge Dock { get; set; } = DockEdge.Right;
     public ThemePreference Theme { get; set; } = ThemePreference.AutoAdaptive;
     public WavePaletteKind Palette { get; set; } = WavePaletteKind.MoonSilver;

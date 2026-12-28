@@ -46,6 +46,7 @@ public sealed class OverlayWindow : WinForms.Form
     private bool _lastPointerCursor;
     private bool _isClickThroughApplied = true;
     private bool _isClosed;
+    private bool _isEnabled = true;
 
     // 全幅与紧凑态双几何（单一物理像素真源，保证收缩/展开边缘 0px 子像素对齐）
     private double _dpiX = 1.0;
@@ -127,9 +128,16 @@ public sealed class OverlayWindow : WinForms.Form
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
         // 立刻采样背景并提交首帧（含启动欢迎涟漪），由高精度硬件节拍器驱动 80fps 交互 / 30fps 休眠
-        SampleBackdropNow();
-        RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas);
         _framePacer = new HighResFramePacer(Handle);
+        if (_isEnabled)
+        {
+            SampleBackdropNow();
+            RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas);
+        }
+        else
+        {
+            _framePacer.SetPaused(true);
+        }
     }
 
     protected override void OnFormClosed(WinForms.FormClosedEventArgs e)
@@ -180,7 +188,7 @@ public sealed class OverlayWindow : WinForms.Form
         if (m.Msg == NativeMethods.WM_APP_FRAME_TICK)
         {
             _framePacer?.AcknowledgeFrame();
-            if (!_isClosed)
+            if (!_isClosed && _isEnabled)
             {
                 StepAndRenderFrame(_clock.Elapsed.TotalSeconds);
             }
@@ -198,6 +206,11 @@ public sealed class OverlayWindow : WinForms.Form
         // 选择性鼠标穿透：仅边缘热区与展开后的光波/支脉区域接管鼠标，其余全部返回 HTTRANSPARENT
         if (m.Msg == NativeMethods.WM_NCHITTEST)
         {
+            if (!_isEnabled)
+            {
+                m.Result = (IntPtr)NativeMethods.HTTRANSPARENT;
+                return;
+            }
             var physX = (short)(m.LParam.ToInt64() & 0xFFFF);
             var physY = (short)((m.LParam.ToInt64() >> 16) & 0xFFFF);
             var localDipX = (physX - _fullPhysLeft) / _dpiX;
@@ -213,6 +226,36 @@ public sealed class OverlayWindow : WinForms.Form
         }
 
         base.WndProc(ref m);
+    }
+
+    public void SetModuleEnabled(bool enabled)
+    {
+        if (_isClosed || _isEnabled == enabled) return;
+        _isEnabled = enabled;
+
+        if (!enabled)
+        {
+            _isDraggingFile = false;
+            SetClickThrough(true);
+            _framePacer?.SetPaused(true);
+            _fullSurface.Release();
+            if (IsHandleCreated)
+            {
+                var canvas = _compactSurface.BeginFrame(_compactPhysW, _compactPhysH);
+                if (canvas != null)
+                {
+                    canvas.Clear(SkiaSharp.SKColors.Transparent);
+                    _compactSurface.Present(Handle, _compactPhysLeft, _compactPhysTop);
+                }
+            }
+            return;
+        }
+
+        _lastSeconds = _clock.Elapsed.TotalSeconds;
+        _lastBackdropSampleSeconds = -10;
+        RefreshGeometry();
+        _framePacer?.SetPaused(false);
+        _framePacer?.WakeNow();
     }
 
     public void ApplyDockGeometry()

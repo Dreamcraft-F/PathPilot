@@ -18,10 +18,12 @@ internal sealed class HighResFramePacer : IDisposable
 
     private volatile bool _running = true;
     private volatile bool _highFreq = true;
+    private volatile bool _paused;
     private int _frameQueued;
 
     private const double ActiveIntervalMs = 12.5;   // 80.0 fps（240Hz/3 整数倍无撕裂抖动）
     private const double DormantIntervalMs = 33.333; // 30.0 fps（240Hz/8 & 60Hz/2 整数倍，静息呼吸丝滑且极低功耗）
+    private const uint WaitInfinite = 0xFFFFFFFF;
 
     public HighResFramePacer(IntPtr targetHwnd)
     {
@@ -62,8 +64,19 @@ internal sealed class HighResFramePacer : IDisposable
         }
     }
 
+    public void SetPaused(bool paused)
+    {
+        if (_paused == paused) return;
+        _paused = paused;
+        if (!paused && _wakeEvent != IntPtr.Zero)
+        {
+            NativeMethods.SetEvent(_wakeEvent);
+        }
+    }
+
     public void WakeNow()
     {
+        _paused = false;
         _highFreq = true;
         if (_wakeEvent != IntPtr.Zero)
         {
@@ -87,6 +100,21 @@ internal sealed class HighResFramePacer : IDisposable
 
         while (_running)
         {
+            if (_paused)
+            {
+                if (_wakeEvent != IntPtr.Zero)
+                {
+                    NativeMethods.WaitForMultipleObjects(1, new[] { _wakeEvent }, false, WaitInfinite);
+                }
+                else
+                {
+                    Thread.Sleep(100);
+                }
+                if (!_running) break;
+                nextDeadlineMs = sw.Elapsed.TotalMilliseconds;
+                continue;
+            }
+
             var intervalMs = _highFreq ? ActiveIntervalMs : DormantIntervalMs;
             var nowMs = sw.Elapsed.TotalMilliseconds;
             if (nextDeadlineMs < nowMs - intervalMs * 2)
