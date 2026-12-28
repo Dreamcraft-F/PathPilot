@@ -28,8 +28,8 @@ An ambient, frameless path navigator for Windows 11. No windows, no focus steali
 
 <p>
   <img src="https://img.shields.io/badge/Platform-Windows%2011%20x64-181D26?style=flat-square" alt="Windows 11 x64" />
-  <img src="https://img.shields.io/badge/Portable-5.72%20MB-181D26?style=flat-square" alt="5.72 MB Portable" />
-  <img src="https://img.shields.io/badge/RAM-~58%20MB-181D26?style=flat-square" alt="~58 MB RAM" />
+  <img src="https://img.shields.io/badge/Portable-5.73%20MB-181D26?style=flat-square" alt="5.73 MB Portable" />
+  <img src="https://img.shields.io/badge/RAM-~40%20MB-181D26?style=flat-square" alt="~40 MB RAM" />
   <img src="https://img.shields.io/badge/License-MIT-181D26?style=flat-square" alt="MIT License" />
 </p>
 
@@ -72,7 +72,7 @@ Traditional folder launchers live inside hotkey popups, floating bubbles, or clu
 
 ## Installation
 
-1. Download **`PathPilot-win-x64.zip`** (`5.72 MB`, 4 clean files) from [Releases](https://github.com/Dreamcraft-F/PathPilot/releases/latest).
+1. Download **`PathPilot-win-x64.zip`** (`5.73 MB`, 4 clean files) from [Releases](https://github.com/Dreamcraft-F/PathPilot/releases/latest).
 2. Extract anywhere and launch `PathPilot.exe` (Windows 11 x64; if .NET 8 Desktop Runtime is missing, Windows automatically prompts the official installer).
 3. All data stays locally inside the adjacent `data\` folder — zero `AppData` clutter, zero telemetry. Run `Uninstall.exe` anytime for a clean graphical removal.
 

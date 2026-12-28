@@ -225,7 +225,7 @@ export function HomePage({
                 className="text-[44px] font-semibold leading-none tracking-[-0.03em] sm:text-[56px]"
                 style={{ color: 'var(--accent-gold)' }}
               >
-                5.72<span className="ml-1 text-[22px] font-normal sm:text-[26px]">MB</span>
+                5.73<span className="ml-1 text-[22px] font-normal sm:text-[26px]">MB</span>
               </div>
               <div className="mt-3 text-[15px] text-[var(--text-secondary)]">绿色便携</div>
             </div>
@@ -235,7 +235,7 @@ export function HomePage({
                 className="text-[44px] font-semibold leading-none tracking-[-0.03em] sm:text-[56px]"
                 style={{ color: 'var(--accent-gold)' }}
               >
-                ~58<span className="ml-1 text-[22px] font-normal sm:text-[26px]">MB</span>
+                ~40<span className="ml-1 text-[22px] font-normal sm:text-[26px]">MB</span>
               </div>
               <div className="mt-3 text-[15px] text-[var(--text-secondary)]">常驻内存</div>
             </div>

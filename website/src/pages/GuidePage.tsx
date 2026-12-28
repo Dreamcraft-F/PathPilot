@@ -30,7 +30,7 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
             <span>返回首页</span>
           </button>
           <h1 className="mt-3.5 text-2xl font-medium tracking-[-0.025em] text-[var(--text-primary)] sm:text-3xl">
-            PathPilot 1.0.0 使用指南
+            PathPilot 使用指南
           </h1>
           <p className="mt-2 text-[14px] text-[var(--text-secondary)]">
             全部手势、搜索语法、终端命令、便携维护与底层工程规格。
@@ -43,8 +43,8 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
           style={{ backgroundColor: 'var(--btn-bg)', color: 'var(--btn-text)' }}
         >
           <Download className="h-3.5 w-3.5" />
-          <span>下载 1.0.0</span>
-          <span className="font-mono text-[11px] opacity-65">5.72 MB</span>
+          <span>下载最新版</span>
+          <span className="font-mono text-[11px] opacity-65">5.73 MB</span>
         </a>
       </div>
 
@@ -234,11 +234,11 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
             <div className="mt-4 divide-y hairline rounded-xl border hairline text-[13.5px]">
               <GuideRow
                 label="原生栈与内存控制"
-                desc="基于 C# / .NET 8 (net8.0-windows) + WPF + SkiaSharp + SQLite (WAL)。启动即锁定 RenderMode.SoftwareOnly 避免加载显卡 D3D9 驱动，常驻 Private 内存稳定在 ~58 MB。"
+                desc="基于 C# / .NET 8 (net8.0-windows) + 原生 Win32 UpdateLayeredWindow + SkiaSharp + SQLite (WAL)。绕过 WPF 软件合成双缓冲与显卡 D3D9 驱动，休眠态自动收缩至 72 DIP 窄条，常驻 Private 内存稳定在 ~40 MB。"
               />
               <GuideRow
-                label="穿透与采样机制"
-                desc="透明无框顶层窗口采用 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE 与动态 WS_EX_TRANSPARENT 内核穿透；沿停靠边内侧 38px 均匀采样 7 段真实背景像素，应用 HSL 保留色相（饱和度 <= 30%）+ 对立明度折射。"
+                label="穿透、采样与帧率调度"
+                desc="原生 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE 窗口配合动态 WS_EX_TRANSPARENT 内核穿透；单次 1px BitBlt 采样 7 段真实背景折射；高精度硬件定时器驱动休眠 30 fps / 交互 80 fps 双频调度。"
               />
               <GuideRow
                 label="纯事件采集与聚类"

@@ -28,8 +28,8 @@ Windows 11 桌面隐形路径导航。无窗口，不抢焦点，一触即达。
 
 <p>
   <img src="https://img.shields.io/badge/Platform-Windows%2011%20x64-181D26?style=flat-square" alt="Windows 11 x64" />
-  <img src="https://img.shields.io/badge/Portable-5.72%20MB-181D26?style=flat-square" alt="5.72 MB Portable" />
-  <img src="https://img.shields.io/badge/RAM-~58%20MB-181D26?style=flat-square" alt="~58 MB RAM" />
+  <img src="https://img.shields.io/badge/Portable-5.73%20MB-181D26?style=flat-square" alt="5.73 MB Portable" />
+  <img src="https://img.shields.io/badge/RAM-~40%20MB-181D26?style=flat-square" alt="~40 MB RAM" />
   <img src="https://img.shields.io/badge/License-MIT-181D26?style=flat-square" alt="MIT License" />
 </p>
 
@@ -80,7 +80,7 @@ Windows 11 桌面隐形路径导航。无窗口，不抢焦点，一触即达。
 
 ## 下载与使用
 
-1. 前往 [Releases](https://github.com/Dreamcraft-F/PathPilot/releases/latest) 下载 **`PathPilot-win-x64.zip`**（`5.72 MB`，仅含 4 个纯净文件）。
+1. 前往 [Releases](https://github.com/Dreamcraft-F/PathPilot/releases/latest) 下载 **`PathPilot-win-x64.zip`**（`5.73 MB`，仅含 4 个纯净文件）。
 2. 解压至任意目录，双击 `PathPilot.exe` 即可运行（适用于 Windows 11 x64；若缺失 .NET 8 桌面运行时，系统将自动引导安装）。
 3. 所有配置与历史记录均保存在程序同级 `data\` 目录，100% 本地离线、零遥测；如需移除，运行同目录 `Uninstall.exe` 即可图形化零残留卸载。
 
