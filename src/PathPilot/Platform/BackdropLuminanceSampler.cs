@@ -10,22 +10,22 @@ public sealed record BackdropSampleResult(
     float AverageLuminance);
 
 /// <summary>
-/// 7 段实时屏幕背景折射采样器：
-/// 沿光波轴线均匀采样 7 个内侧真实背景像素，应用「保留色相 + 低饱和度上限 (<=28%) + 对立明度」
-/// 色彩折射定律，生成宛如液态水晶丝般随任意壁纸/软件自然流转的高级渐变光波。
+/// 7 段实时屏幕背景折射采样器（高性能单次 1px 窄条 BitBlt 版）：
+/// 仅需 1 次极小 1px 宽/高条带 BitBlt 即可取出整条边缘 7 段真实背景像素，
+/// 彻底消除旧版 7×GetPixel 导致的 DWM 同步 GPU→CPU 管线回读阻塞；
+/// 应用「保留色相 + 低饱和度上限 (<=30%) + 对立明度」折射定律生成液态水晶渐变。
 /// </summary>
-public sealed class BackdropLuminanceSampler
+public sealed class BackdropLuminanceSampler : IDisposable
 {
     public const int SegmentCount = 7;
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetDC(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
-
-    [DllImport("gdi32.dll")]
-    private static extern uint GetPixel(IntPtr hdc, int nXPos, int nYPos);
+    private IntPtr _memDc;
+    private IntPtr _hBitmap;
+    private IntPtr _oldBitmap;
+    private IntPtr _bits;
+    private int _bufW;
+    private int _bufH;
+    private bool _disposed;
 
     public BackdropSampleResult SampleEdgeSegments(
         Overlay.DockEdge dock,
@@ -34,55 +34,71 @@ public sealed class BackdropLuminanceSampler
         int screenWidth,
         int screenHeight)
     {
+        if (_disposed || screenWidth <= 1 || screenHeight <= 1)
+        {
+            return CreateFallback();
+        }
+
         var line0 = new SKColor[SegmentCount];
         var line1 = new SKColor[SegmentCount];
         var glow = new SKColor[SegmentCount];
 
-        var hdc = GetDC(IntPtr.Zero);
-        if (hdc == IntPtr.Zero)
+        var screenDc = NativeMethods.GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero)
         {
             return CreateFallback();
         }
 
         try
         {
+            int srcX, srcY, capW, capH;
+            if (dock == Overlay.DockEdge.Bottom)
+            {
+                var xStart = screenLeft + (int)(screenWidth * 0.12);
+                var xEnd = screenLeft + (int)(screenWidth * 0.88);
+                srcX = xStart;
+                srcY = screenTop + screenHeight - 38;
+                capW = Math.Max(1, xEnd - xStart + 1);
+                capH = 1;
+            }
+            else
+            {
+                var yStart = screenTop + (int)(screenHeight * 0.12);
+                var yEnd = screenTop + (int)(screenHeight * 0.88);
+                srcX = dock == Overlay.DockEdge.Right
+                    ? screenLeft + screenWidth - 38
+                    : screenLeft + 38;
+                srcY = yStart;
+                capW = 1;
+                capH = Math.Max(1, yEnd - yStart + 1);
+            }
+
+            if (!EnsureStripBuffer(screenDc, capW, capH))
+            {
+                return CreateFallback();
+            }
+
+            if (!NativeMethods.BitBlt(_memDc, 0, 0, capW, capH, screenDc, srcX, srcY, NativeMethods.SRCCOPY))
+            {
+                return CreateFallback();
+            }
+
+            var span = Math.Max(capW, capH);
             double lumSum = 0;
-            int valid = 0;
 
             for (var i = 0; i < SegmentCount; i++)
             {
-                var ratio = 0.12 + (0.76 * i / (SegmentCount - 1));
-                int px, py;
-
-                switch (dock)
-                {
-                    case Overlay.DockEdge.Right:
-                        // 距最右边缘向内 38px 采样，避开滚动条与光波本身
-                        px = screenLeft + screenWidth - 38;
-                        py = screenTop + (int)(screenHeight * ratio);
-                        break;
-                    case Overlay.DockEdge.Left:
-                        px = screenLeft + 38;
-                        py = screenTop + (int)(screenHeight * ratio);
-                        break;
-                    default:
-                        px = screenLeft + (int)(screenWidth * ratio);
-                        py = screenTop + screenHeight - 38;
-                        break;
-                }
-
-                var colorRef = GetPixel(hdc, px, py);
-                byte r = 24, g = 28, b = 36;
-                if (colorRef != 0xFFFFFFFF)
-                {
-                    r = (byte)(colorRef & 0xFF);
-                    g = (byte)((colorRef >> 8) & 0xFF);
-                    b = (byte)((colorRef >> 16) & 0xFF);
-                }
+                var idx = span <= 1
+                    ? 0
+                    : (int)Math.Round((span - 1) * (double)i / (SegmentCount - 1));
+                var px = Marshal.ReadInt32(_bits, idx * 4);
+                // 32bpp BI_RGB top-down DIB 内存序为 B, G, R, X
+                var b = (byte)(px & 0xFF);
+                var g = (byte)((px >> 8) & 0xFF);
+                var r = (byte)((px >> 16) & 0xFF);
 
                 var lum = (float)((0.299 * r + 0.587 * g + 0.114 * b) / 255.0);
                 lumSum += lum;
-                valid++;
 
                 ComputeRefractedColors(r, g, b, lum, out line0[i], out line1[i], out glow[i]);
             }
@@ -92,7 +108,7 @@ public sealed class BackdropLuminanceSampler
             SmoothColors(line1);
             SmoothColors(glow);
 
-            var avgLum = valid > 0 ? (float)(lumSum / valid) : 0.25f;
+            var avgLum = (float)(lumSum / SegmentCount);
             return new BackdropSampleResult(line0, line1, glow, avgLum);
         }
         catch
@@ -101,8 +117,75 @@ public sealed class BackdropLuminanceSampler
         }
         finally
         {
-            ReleaseDC(IntPtr.Zero, hdc);
+            NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
         }
+    }
+
+    private bool EnsureStripBuffer(IntPtr screenDc, int w, int h)
+    {
+        if (_memDc != IntPtr.Zero && _hBitmap != IntPtr.Zero && _bufW == w && _bufH == h)
+        {
+            return true;
+        }
+
+        ReleaseBuffer();
+
+        _memDc = NativeMethods.CreateCompatibleDC(screenDc);
+        if (_memDc == IntPtr.Zero) return false;
+
+        var bmi = new NativeMethods.BITMAPINFO
+        {
+            bmiHeader = new NativeMethods.BITMAPINFOHEADER
+            {
+                biSize = (uint)Marshal.SizeOf<NativeMethods.BITMAPINFOHEADER>(),
+                biWidth = w,
+                biHeight = -h, // top-down
+                biPlanes = 1,
+                biBitCount = 32,
+                biCompression = NativeMethods.BI_RGB
+            }
+        };
+
+        _hBitmap = NativeMethods.CreateDIBSection(_memDc, ref bmi, NativeMethods.DIB_RGB_COLORS, out _bits, IntPtr.Zero, 0);
+        if (_hBitmap == IntPtr.Zero || _bits == IntPtr.Zero)
+        {
+            ReleaseBuffer();
+            return false;
+        }
+
+        _oldBitmap = NativeMethods.SelectObject(_memDc, _hBitmap);
+        _bufW = w;
+        _bufH = h;
+        return true;
+    }
+
+    private void ReleaseBuffer()
+    {
+        if (_memDc != IntPtr.Zero && _oldBitmap != IntPtr.Zero)
+        {
+            NativeMethods.SelectObject(_memDc, _oldBitmap);
+            _oldBitmap = IntPtr.Zero;
+        }
+        if (_hBitmap != IntPtr.Zero)
+        {
+            NativeMethods.DeleteObject(_hBitmap);
+            _hBitmap = IntPtr.Zero;
+        }
+        if (_memDc != IntPtr.Zero)
+        {
+            NativeMethods.DeleteDC(_memDc);
+            _memDc = IntPtr.Zero;
+        }
+        _bits = IntPtr.Zero;
+        _bufW = 0;
+        _bufH = 0;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        ReleaseBuffer();
     }
 
     private static void ComputeRefractedColors(byte r, byte g, byte b, float lum, out SKColor c0, out SKColor c1, out SKColor cg)

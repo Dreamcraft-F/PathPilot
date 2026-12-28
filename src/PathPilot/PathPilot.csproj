@@ -11,7 +11,7 @@
     <AssemblyName>PathPilot</AssemblyName>
     <RootNamespace>PathPilot</RootNamespace>
     <Product>PathPilot</Product>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Authors>Dreamcraft-F</Authors>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ServerGarbageCollection>false</ServerGarbageCollection>

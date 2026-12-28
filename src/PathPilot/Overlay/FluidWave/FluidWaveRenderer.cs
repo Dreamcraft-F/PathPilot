@@ -141,7 +141,6 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         (!string.IsNullOrEmpty(SearchQuery) &&
          WaveCommandParser.Parse(SearchQuery).BuiltInAction == WaveBuiltInAction.ClearHistory);
     public bool NeedsFullCanvas =>
-        _ripples.Count > 0 ||
         _whisperAlpha > 0.01f ||
         _edgeDwellSeconds > 0f ||
         _expandSpring.Val > 0.01f ||
@@ -149,6 +148,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
         IsSelectAllActive ||
         !string.IsNullOrEmpty(SearchQuery);
     public bool HasActiveAnimation =>
+        _ripples.Count > 0 ||
         NeedsFullCanvas ||
         MathF.Abs(_expandSpring.Target - _expandSpring.Val) > 0.008f ||
         MathF.Abs(_expandSpring.Vel) > 0.03f ||
