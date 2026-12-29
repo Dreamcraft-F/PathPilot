@@ -163,13 +163,15 @@ public partial class App : System.Windows.Application
         _overlayWindow.WaveExpanded += () => TriggerBackgroundExistenceSync(force: false);
 
         // 3.5 初始化模块 B「在场星环」3D 土星环渲染器与原生零拷贝宿主窗口
+        _renderer.ReserveBottomRightForOrb = _settings.EnableCelestialOrb;
         _orbRenderer = new CelestialOrbRenderer
         {
             IsDarkTheme = NativeMethods.IsWindowsDarkMode()
         };
         _orbWindow = new CelestialOrbWindow(_orbRenderer)
         {
-            IsWakeSuppressed = () => (_overlayWindow?.IsWaveExpanded == true) || (_trayMenu?.IsVisible == true)
+            // 仅托盘菜单展开时抑制星环；允许从光波无缝滑入星环并自动接力收起光波
+            IsWakeSuppressed = () => _trayMenu?.IsVisible == true
         };
         _overlayWindow.IsSuppressed = () => _orbWindow?.IsOrbOpen == true;
 
@@ -553,6 +555,7 @@ public partial class App : System.Windows.Application
     {
         _settings.EnableCelestialOrb = enabled;
         _settingsStore?.Save(_settings);
+        if (_renderer != null) _renderer.ReserveBottomRightForOrb = enabled;
         if (_explorerMonitor != null) _explorerMonitor.LiveTrackingEnabled = enabled;
         _orbWindow?.SetModuleEnabled(enabled);
         if (enabled)
@@ -569,6 +572,7 @@ public partial class App : System.Windows.Application
 
     private void OnOrbOpened()
     {
+        _overlayWindow?.ForceCollapseForOrbHandoff();
         _ = RefreshLiveExplorerAsync(includeSnapshots: true, pulseOnChange: false);
     }
 

@@ -47,6 +47,7 @@ public sealed class OverlayWindow : WinForms.Form
     private bool _isClickThroughApplied = true;
     private bool _isClosed;
     private bool _isEnabled = true;
+    private int _taskbarCreatedMsg;
 
     // 全幅与紧凑态双几何（单一物理像素真源，保证收缩/展开边缘 0px 子像素对齐）
     private double _dpiX = 1.0;
@@ -116,6 +117,7 @@ public sealed class OverlayWindow : WinForms.Form
     {
         base.OnHandleCreated(e);
         _isClickThroughApplied = true;
+        _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated");
         RefreshGeometry();
     }
 
@@ -125,11 +127,14 @@ public sealed class OverlayWindow : WinForms.Form
         RefreshGeometry();
         _lastSeconds = _clock.Elapsed.TotalSeconds;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
 
         // 立刻采样背景并提交首帧（含启动欢迎涟漪），由高精度硬件节拍器驱动 80fps 交互 / 30fps 休眠
         _framePacer = new HighResFramePacer(Handle, activeFps: 80.0, dormantFps: 30.0, startPaused: !_isEnabled);
         if (_isEnabled)
         {
+            EnsureVisibleAndTopMost();
             SampleBackdropNow();
             RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas);
         }
@@ -139,6 +144,8 @@ public sealed class OverlayWindow : WinForms.Form
     {
         _isClosed = true;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
         _framePacer?.Dispose();
         _framePacer = null;
         _compactSurface.Dispose();
@@ -177,6 +184,19 @@ public sealed class OverlayWindow : WinForms.Form
             NativeMethods.ValidateRect(m.HWnd, IntPtr.Zero);
             m.Result = IntPtr.Zero;
             return;
+        }
+
+        if (m.Msg == NativeMethods.WM_SYSCOMMAND &&
+            ((m.WParam.ToInt64() & 0xFFF0) == NativeMethods.SC_MINIMIZE))
+        {
+            // 禁止 Win+D / Shell 最小化命令藏匿悬浮光波
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (_taskbarCreatedMsg != 0 && m.Msg == _taskbarCreatedMsg)
+        {
+            RecoverOverlayPresentation();
         }
 
         // 高精度硬件节拍器帧回调（渲染完毕后再释放单帧在途锁，绝不堆积帧消息拖慢输入）
@@ -305,8 +325,59 @@ public sealed class OverlayWindow : WinForms.Form
         _lastSeconds = _clock.Elapsed.TotalSeconds;
         _lastBackdropSampleSeconds = -10;
         RefreshGeometry();
+        EnsureVisibleAndTopMost();
         _framePacer?.SetPaused(false);
         _framePacer?.WakeNow();
+    }
+
+    /// <summary>
+    /// 当光标从光波无缝滑入右下角星环时，立刻平滑收起光波让出舞台。
+    /// </summary>
+    public void ForceCollapseForOrbHandoff()
+    {
+        if (_isClosed || !_isEnabled) return;
+        _renderer.UpdatePointer(-999f, -999f, false, false, false);
+        SetClickThrough(true);
+        _framePacer?.WakeNow();
+    }
+
+    private void EnsureVisibleAndTopMost()
+    {
+        if (!IsHandleCreated || _isClosed) return;
+        var exStyle = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
+        var desired = exStyle | NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
+        if (desired != exStyle)
+        {
+            NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, desired);
+        }
+        if (NativeMethods.IsIconic(Handle) || !NativeMethods.IsWindowVisible(Handle))
+        {
+            NativeMethods.ShowWindow(Handle, NativeMethods.SW_SHOWNOACTIVATE);
+        }
+        NativeMethods.SetWindowPos(
+            Handle,
+            NativeMethods.HWND_TOPMOST,
+            0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE |
+            NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
+    }
+
+    private void RecoverOverlayPresentation()
+    {
+        if (_isClosed) return;
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (_isClosed) return;
+            RefreshGeometry();
+            _lastBackdropSampleSeconds = -10;
+            if (!_isEnabled) return;
+            EnsureVisibleAndTopMost();
+            _compactSurface.Release();
+            _fullSurface.Release();
+            SampleBackdropNow();
+            RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas || _isDraggingFile);
+            _framePacer?.WakeNow();
+        });
     }
 
     public void ApplyDockGeometry()
@@ -430,19 +501,21 @@ public sealed class OverlayWindow : WinForms.Form
         _framePacer?.SetHighFreq(highFreq);
     }
 
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => RecoverOverlayPresentation();
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
-        if (_isClosed) return;
-        _dispatcher.BeginInvoke(() =>
+        if (e.Mode == PowerModes.Resume) RecoverOverlayPresentation();
+    }
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason == SessionSwitchReason.SessionUnlock ||
+            e.Reason == SessionSwitchReason.ConsoleConnect ||
+            e.Reason == SessionSwitchReason.RemoteConnect)
         {
-            if (_isClosed) return;
-            RefreshGeometry();
-            _lastBackdropSampleSeconds = -10;
-            if (_isEnabled)
-            {
-                RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas || _isDraggingFile);
-            }
-        });
+            RecoverOverlayPresentation();
+        }
     }
 
     private void StepAndRenderFrame(double now)
@@ -600,7 +673,22 @@ public sealed class OverlayWindow : WinForms.Form
         _renderer.Render(canvas, (float)_fullDipW, (float)_fullDipH);
         canvas.Restore();
 
-        surface.Present(Handle, dstLeft, dstTop);
+        if (!surface.Present(Handle, dstLeft, dstTop))
+        {
+            // 待机唤醒/驱动切换导致 UpdateLayeredWindow 偶发失败时自动重建表面并重拉 TopMost 重试一次
+            EnsureVisibleAndTopMost();
+            surface.Release();
+            var retryCanvas = surface.BeginFrame(dstW, dstH);
+            if (retryCanvas != null)
+            {
+                retryCanvas.Save();
+                if (!forceFullSurface) retryCanvas.Translate(_fullPhysLeft - dstLeft, _fullPhysTop - dstTop);
+                retryCanvas.Scale((float)_dpiX, (float)_dpiY);
+                _renderer.Render(retryCanvas, (float)_fullDipW, (float)_fullDipH);
+                retryCanvas.Restore();
+                surface.Present(Handle, dstLeft, dstTop);
+            }
+        }
     }
 
     private FileDropAction ResolveEffectiveDropAction()

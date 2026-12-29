@@ -137,7 +137,7 @@ public sealed class LiveExplorerAndSessionTests
     {
         using var renderer = new CelestialOrbRenderer();
 
-        // 0 个窗口 -> 静默空星核常驻（0 卫星、悬停不展开、主动左键点击返回 OpenThisPc）
+        // 0 个窗口 -> 休眠态静默空星核常驻；直接点击秒开此电脑；悬停亦顺滑展开纯净 3D 空星环并呈现中央「打开此电脑」
         renderer.SetLiveState(Array.Empty<LiveExplorerWindow>());
         Assert.True(renderer.IsQuietEmptyState);
         Assert.False(renderer.HasOpenWindows);
@@ -145,11 +145,24 @@ public sealed class LiveExplorerAndSessionTests
 
         var emptyOrbPos = CelestialOrbRenderer.GetOrbCenter(1440f, 900f);
         renderer.UpdatePointer(emptyOrbPos.X, emptyOrbPos.Y, inside: true);
-        for (var i = 0; i < 20; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
-        Assert.False(renderer.IsOpen); // 悬停空星核绝不误展开
+        renderer.BeginLeftButtonDown(emptyOrbPos.X, emptyOrbPos.Y, out var emptyDirectAct, out _, out _);
+        Assert.Equal(OrbActionKind.OpenThisPc, emptyDirectAct);
 
-        renderer.BeginLeftButtonDown(emptyOrbPos.X, emptyOrbPos.Y, out var emptyAct, out _, out _);
-        Assert.Equal(OrbActionKind.OpenThisPc, emptyAct);
+        // 悬停空星核 -> 展开纯净空 3D 星环
+        for (var i = 0; i < 20; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        Assert.True(renderer.IsOpen);
+
+        using var surface = SKSurface.Create(new SKImageInfo(1440, 900, SKColorType.Bgra8888, SKAlphaType.Premul));
+        Assert.NotNull(surface);
+        for (var i = 0; i < 35; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        renderer.Render(surface!.Canvas, 1440f, 900f);
+
+        // 点击空星环中央浮空的「打开此电脑」-> 返回 OpenThisPc 并收起星环
+        var openPcY = 900f * 0.615f - 205f - 4f;
+        renderer.UpdatePointer(720f, openPcY, inside: true);
+        renderer.BeginLeftButtonDown(720f, openPcY, out var emptyStageAct, out _, out _);
+        Assert.Equal(OrbActionKind.OpenThisPc, emptyStageAct);
+        Assert.False(renderer.IsOpen);
 
         // 仅 1 个窗口时也允许滚轮顺滑转环 + 点击中央预览区直接切窗
         var single = new[]
@@ -160,11 +173,10 @@ public sealed class LiveExplorerAndSessionTests
         single[0].IsSnapshotLoaded = true;
 
         renderer.SetLiveState(single);
+        renderer.UpdatePointer(720f, 540f, inside: true);
         renderer.Open();
         for (var i = 0; i < 45; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
 
-        using var surface = SKSurface.Create(new SKImageInfo(1440, 900, SKColorType.Bgra8888, SKAlphaType.Premul));
-        Assert.NotNull(surface);
         renderer.Render(surface!.Canvas, 1440f, 900f);
 
         // 单窗滚轮转动验证
@@ -182,6 +194,7 @@ public sealed class LiveExplorerAndSessionTests
         Assert.False(renderer.IsOpen);
 
         // 正常重新展开并验证 Enter 直接激活当前目录
+        renderer.UpdatePointer(720f, 540f, inside: true);
         renderer.Open();
         for (var i = 0; i < 45; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
         renderer.Render(surface.Canvas, 1440f, 900f);
@@ -360,5 +373,34 @@ public sealed class LiveExplorerAndSessionTests
         var middleClickTarget = renderer.ResolveCloseTarget(out _, out _, preferHover: true);
         Assert.NotNull(middleClickTarget);
         Assert.Equal(winA.Hwnd, middleClickTarget!.Hwnd);
+    }
+
+    [Fact]
+    public void CelestialOrbRenderer_AutoClosesOnMouseLeaveAfterEnteringMainArena()
+    {
+        using var renderer = new CelestialOrbRenderer();
+        var winA = LiveExplorerWindow.Create(new IntPtr(401), @"D:\Workspace\Projects\Alpha");
+        renderer.SetLiveState(new[] { winA });
+
+        // 1. 右下角悬停展开，短暂停留入口与过渡走廊期间绝不误关
+        var orbPos = CelestialOrbRenderer.GetOrbCenter(1440f, 900f);
+        renderer.UpdatePointer(orbPos.X, orbPos.Y, inside: true);
+        for (var i = 0; i < 20; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        Assert.True(renderer.IsOpen);
+
+        // 沿右下走廊滑向中央星环，保持展开
+        renderer.UpdatePointer(1260f, 700f, inside: true);
+        for (var i = 0; i < 30; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        Assert.True(renderer.IsOpen);
+
+        // 2. 进入中央星环主舞台，保持展开
+        renderer.UpdatePointer(720f, 540f, inside: true);
+        for (var i = 0; i < 30; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        Assert.True(renderer.IsOpen);
+
+        // 3. 鼠标滑离星环场域到左上角工作区，约 150ms 后自动丝滑收起
+        renderer.UpdatePointer(80f, 80f, inside: true);
+        for (var i = 0; i < 20; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        Assert.False(renderer.IsOpen);
     }
 }

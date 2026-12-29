@@ -19,8 +19,12 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
     private const int VisibleSlots = 6;
     private const float SideTopSafeZone = 86f;
     private const float SideBottomSafeZone = 54f;
+    private const float SideBottomOrbSafeZone = 115f;
     private const float EdgeWakeBandPx = 5f;
     private const float EdgeWakeDwellSec = 0.025f; // 极速 25ms 轻触唤醒，兼顾防误触与丝滑跟手
+
+    public bool ReserveBottomRightForOrb { get; set; } = true;
+    private float EffectiveRightBottomSafeZone => ReserveBottomRightForOrb ? SideBottomOrbSafeZone : SideBottomSafeZone;
 
     private sealed class Spring
     {
@@ -509,7 +513,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             if (!_draggingFile) return false;
             return Dock switch
             {
-                DockEdge.Right => x >= width - 26f && y >= SideTopSafeZone && y <= height - SideBottomSafeZone,
+                DockEdge.Right => x >= width - 26f && y >= SideTopSafeZone && y <= height - EffectiveRightBottomSafeZone,
                 DockEdge.Left => x <= 26f && y >= SideTopSafeZone && y <= height - SideBottomSafeZone,
                 _ => y >= height - 26f
             };
@@ -755,7 +759,7 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                 atPhysicalEdge = Dock switch
                 {
                     DockEdge.Right => _mouseX >= width - wakeBand && _mouseX <= width + 2f &&
-                                      _mouseY >= SideTopSafeZone && _mouseY <= height - SideBottomSafeZone,
+                                      _mouseY >= SideTopSafeZone && _mouseY <= height - EffectiveRightBottomSafeZone,
                     DockEdge.Left => _mouseX <= wakeBand && _mouseX >= -2f &&
                                      _mouseY >= SideTopSafeZone && _mouseY <= height - SideBottomSafeZone,
                     _ => _mouseY >= height - wakeBand && _mouseY <= height + 2f &&

@@ -6,6 +6,7 @@ namespace PathPilot.Platform;
 internal static class NativeMethods
 {
     public const int GWL_EXSTYLE = -20;
+    public const int WS_EX_TOPMOST = 0x00000008;
     public const int WS_EX_TRANSPARENT = 0x00000020;
     public const int WS_EX_TOOLWINDOW = 0x00000080;
     public const int WS_EX_LAYERED = 0x00080000;
@@ -23,6 +24,8 @@ internal static class NativeMethods
     public const int WM_MBUTTONDOWN = 0x0207;
     public const int WM_MOUSEWHEEL = 0x020A;
     public const int WM_CAPTURECHANGED = 0x0215;
+    public const int WM_SYSCOMMAND = 0x0112;
+    public const int SC_MINIMIZE = 0xF020;
     public const int WM_DPICHANGED = 0x02E0;
     public const int WM_APP_FRAME_TICK = 0x8000 + 0x42;
     public const int MA_NOACTIVATE = 3;
@@ -78,6 +81,7 @@ internal static class NativeMethods
     public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
     public const uint GA_ROOT = 2;
+    public const int SW_SHOWNOACTIVATE = 4;
     public const int SW_RESTORE = 9;
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;

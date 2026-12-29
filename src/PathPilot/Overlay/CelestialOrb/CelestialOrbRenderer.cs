@@ -164,6 +164,10 @@ public sealed class CelestialOrbRenderer : IDisposable
     private float _time;
     private float _orbPulse;
     private float _hoverWakeDwell;
+    private bool _hasEnteredMainArena;
+    private bool _hasSeenPointerInside;
+    private float _openElapsedSec;
+    private float _outsideLeaveSec;
 
     private float _mouseX = -999f;
     private float _mouseY = -999f;
@@ -321,7 +325,7 @@ public sealed class CelestialOrbRenderer : IDisposable
             _dragTargetWinKey = null;
         }
 
-        if (_windows.Count == 0)
+        if (prevCount > 0 && _windows.Count == 0)
         {
             _isOpen = false;
         }
@@ -334,11 +338,13 @@ public sealed class CelestialOrbRenderer : IDisposable
 
     public void Open()
     {
-        if (!HasOpenWindows) return;
         _isOpen = true;
         _selectionIsHover = false;
         _selectedWinKey = null;
         _mouseMovedSinceWheel = false;
+        _hasEnteredMainArena = false;
+        _openElapsedSec = 0f;
+        _outsideLeaveSec = 0f;
     }
 
     public void Close()
@@ -347,6 +353,9 @@ public sealed class CelestialOrbRenderer : IDisposable
         _draggingWinKey = null;
         _dragActive = false;
         _dragTargetWinKey = null;
+        _hasEnteredMainArena = false;
+        _openElapsedSec = 0f;
+        _outsideLeaveSec = 0f;
     }
 
     public void CancelDrag()
@@ -388,6 +397,7 @@ public sealed class CelestialOrbRenderer : IDisposable
 
         if (inside)
         {
+            _hasSeenPointerInside = true;
             var moveDist = Hypot(x - _lastMoveX, y - _lastMoveY);
             if (moveDist > 2f)
             {
@@ -467,6 +477,11 @@ public sealed class CelestialOrbRenderer : IDisposable
         if (_hoveredAction != OrbActionKind.None)
         {
             actionKind = _hoveredAction;
+            if (actionKind == OrbActionKind.OpenThisPc)
+            {
+                _orbPulse = 1.0f;
+                Close();
+            }
             return;
         }
 
@@ -615,8 +630,8 @@ public sealed class CelestialOrbRenderer : IDisposable
         _gazeX.Step(90f, 12f, dt);
         _gazeY.Step(90f, 12f, dt);
 
-        // 0 窗口时悬停绝不展开空环、也不自动弹此电脑（仅主动点击打开此电脑）；1+ 窗口且未拖拽/未抑制时轻触展开
-        if (!_isOpen && HasOpenWindows && _mouseIn && !_mouseButtonDown && !_systemDragActive && !_wakeSuppressed && distOrb < OrbWakeRadiusDip)
+        // 无论 0 窗还是多窗，鼠标轻驻星核均顺滑展开 3D 星环（0 窗时展现纯净空星环 + 中央「打开此电脑」，消除“以为卡死”的错觉）
+        if (!_isOpen && _mouseIn && !_mouseButtonDown && !_systemDragActive && !_wakeSuppressed && distOrb < OrbWakeRadiusDip)
         {
             _hoverWakeDwell += dt;
             if (_hoverWakeDwell >= HoverWakeDwellSec)
@@ -629,6 +644,60 @@ public sealed class CelestialOrbRenderer : IDisposable
         else
         {
             _hoverWakeDwell = 0f;
+        }
+
+        // 鼠标脱离自动关闭（带右下角入口→中央星环的防误关过渡走廊，拖拽双星并排期间绝不误关）
+        if (_isOpen)
+        {
+            _openElapsedSec += dt;
+            if (_dragActive || _draggingWinKey != null || _expandSpring.Val < 0.35f)
+            {
+                _outsideLeaveSec = 0f;
+            }
+            else if (_hasSeenPointerInside)
+            {
+                var arenaCam = Get3DCamera(_lastW, _lastH);
+                var arenaTop = arenaCam.Cy - MathF.Min(205f, _lastH * 0.245f) - 100f;
+                var inMainArena = _mouseIn &&
+                    _mouseX >= arenaCam.Cx - arenaCam.Radius - 115f &&
+                    _mouseX <= arenaCam.Cx + arenaCam.Radius + 115f &&
+                    _mouseY >= arenaTop &&
+                    _mouseY <= _lastH - 6f;
+
+                if (inMainArena)
+                {
+                    _hasEnteredMainArena = true;
+                    _outsideLeaveSec = 0f;
+                }
+                else if (!_hasEnteredMainArena)
+                {
+                    // 刚从右下角入口展开：允许光标停留在星核附近或沿右下方过渡走廊滑向中央星环
+                    var inEntryCorridor = _mouseIn && (
+                        distOrb <= 64f ||
+                        (_openElapsedSec <= 1.15f && _mouseX >= arenaCam.Cx && _mouseY >= arenaCam.Cy - 140f));
+                    if (inEntryCorridor)
+                    {
+                        _outsideLeaveSec = 0f;
+                    }
+                    else
+                    {
+                        _outsideLeaveSec += dt;
+                        if (_outsideLeaveSec >= 0.18f)
+                        {
+                            Close();
+                        }
+                    }
+                }
+                else
+                {
+                    // 已进入主舞台后再次滑出核心场域（或滑至副屏）轻驻 150ms 即丝滑自动收起
+                    _outsideLeaveSec += dt;
+                    if (_outsideLeaveSec >= 0.15f)
+                    {
+                        Close();
+                    }
+                }
+            }
         }
 
         _expandSpring.Target = _isOpen ? 1f : 0f;
@@ -1180,8 +1249,7 @@ public sealed class CelestialOrbRenderer : IDisposable
         _strokePaint.StrokeWidth = 0.7f;
         canvas.DrawOval(cx, cy, pedRx * 1.65f, pedRy * 1.65f, _strokePaint);
 
-        // 2. 预烘焙羽化丁达尔体积光锥（零每帧 CPU 高斯模糊开销，平滑承托上方浮空目录）
-        if (activeWin != null)
+        // 2. 预烘焙羽化丁达尔体积光锥（零每帧 CPU 高斯模糊开销，平滑承托上方浮空目录或空态「打开此电脑」）
         {
             var coneImg = GetOrBakeConeImage(theme.Beam, theme.Dark);
             if (coneImg != null)
@@ -1189,7 +1257,8 @@ public sealed class CelestialOrbRenderer : IDisposable
                 var coneTopY = stageY - 56f;
                 var coneBotY = cy + 12f;
                 var dstRect = new SKRect(cx - 280f, coneTopY, cx + 280f, coneBotY);
-                _imagePaint.Color = SKColors.White.WithAlpha((byte)Math.Clamp((int)(a * sf * 255f), 0, 255));
+                var coneStrength = activeWin != null ? sf : 0.65f;
+                _imagePaint.Color = SKColors.White.WithAlpha((byte)Math.Clamp((int)(a * coneStrength * 255f), 0, 255));
                 canvas.DrawImage(coneImg, dstRect, _imagePaint);
                 _imagePaint.Color = SKColors.White;
             }
@@ -1199,9 +1268,30 @@ public sealed class CelestialOrbRenderer : IDisposable
         _fillPaint.Color = WithAlpha(theme.Primary, (0.82f + breath * 0.14f) * a);
         canvas.DrawCircle(cx, cy, 3.0f + breath * 0.5f, _fillPaint);
 
-        // 4. 常驻浮空目录透视（绝对稳态像素对齐，点击即可直接切入该资源管理器）
+        // 4. 常驻浮空目录透视（0 窗时展现纯净空星环，中央仅留极轻可点击的「打开此电脑」）
         _stageHitRect = null;
-        if (activeWin != null)
+        if (activeWin == null && _windows.Count == 0)
+        {
+            const string openPcLabel = "打开此电脑";
+            var openPcW = MeasureText(_fontPathCurrent, openPcLabel);
+            var openPcY = MathF.Round(stageY - 4f);
+            var openPcX = cx - openPcW * 0.5f;
+            var isHoverOpenPc = _hoveredAction == OrbActionKind.OpenThisPc;
+            _textPaint.Color = WithAlpha(
+                isHoverOpenPc ? theme.Accent : theme.Primary,
+                (isHoverOpenPc ? 0.96f : 0.72f) * a);
+            DrawTextAligned(canvas, openPcLabel, openPcX, openPcY, _fontPathCurrent, _textPaint, SKTextAlign.Left);
+
+            if (isHoverOpenPc)
+            {
+                _strokePaint.Color = WithAlpha(theme.Accent, 0.80f * a);
+                _strokePaint.StrokeWidth = 1.0f;
+                canvas.DrawLine(openPcX, openPcY + 11f, openPcX + openPcW, openPcY + 11f, _strokePaint);
+            }
+
+            _actionHits.Add(new ActionHit(OrbActionKind.OpenThisPc, openPcX - 18f, openPcY - 16f, openPcW + 36f, 34f));
+        }
+        else if (activeWin != null)
         {
             var pa = a * sf;
             var baseY = MathF.Round(stageY);

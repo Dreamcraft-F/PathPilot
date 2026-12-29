@@ -33,6 +33,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
     private IntPtr _wheelHookId = IntPtr.Zero;
     private int _shellHookMessage;
     private bool _shellHookRegistered;
+    private int _taskbarCreatedMsg;
 
     private double _lastSeconds;
     private double _lastBackdropSampleSeconds = -10;
@@ -117,6 +118,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
         {
             _shellHookRegistered = NativeMethods.RegisterShellHookWindow(Handle);
         }
+        _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated");
     }
 
     protected override void OnShown(EventArgs e)
@@ -125,11 +127,14 @@ public sealed class CelestialOrbWindow : WinForms.Form
         RefreshGeometry();
         _lastSeconds = _clock.Elapsed.TotalSeconds;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
 
         var startPaused = !_isEnabled;
         _framePacer = new HighResFramePacer(Handle, activeFps: 60.0, dormantFps: 30.0, startPaused: startPaused);
         if (!startPaused)
         {
+            EnsureVisibleAndTopMost();
             SampleBackdropNow();
             RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas);
             UpdatePacerPowerState(nearOrb: false);
@@ -147,6 +152,8 @@ public sealed class CelestialOrbWindow : WinForms.Form
         UninstallWheelHook();
         ReleaseMouseCaptureSafe();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
         _framePacer?.Dispose();
         _framePacer = null;
         _renderer.ClearFrostedBackdrop();
@@ -178,6 +185,18 @@ public sealed class CelestialOrbWindow : WinForms.Form
             NativeMethods.ValidateRect(m.HWnd, IntPtr.Zero);
             m.Result = IntPtr.Zero;
             return;
+        }
+
+        if (m.Msg == NativeMethods.WM_SYSCOMMAND &&
+            ((m.WParam.ToInt64() & 0xFFF0) == NativeMethods.SC_MINIMIZE))
+        {
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (_taskbarCreatedMsg != 0 && m.Msg == _taskbarCreatedMsg)
+        {
+            RecoverOrbPresentation();
         }
 
         if (m.Msg == NativeMethods.WM_APP_FRAME_TICK)
@@ -313,7 +332,48 @@ public sealed class CelestialOrbWindow : WinForms.Form
         _lastSeconds = _clock.Elapsed.TotalSeconds;
         _lastBackdropSampleSeconds = -10;
         RefreshGeometry();
+        EnsureVisibleAndTopMost();
         WakePacer();
+    }
+
+    private void EnsureVisibleAndTopMost()
+    {
+        if (!IsHandleCreated || _isClosed) return;
+        var exStyle = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
+        var desired = exStyle | NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
+        if (desired != exStyle)
+        {
+            NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, desired);
+        }
+        if (NativeMethods.IsIconic(Handle) || !NativeMethods.IsWindowVisible(Handle))
+        {
+            NativeMethods.ShowWindow(Handle, NativeMethods.SW_SHOWNOACTIVATE);
+        }
+        NativeMethods.SetWindowPos(
+            Handle,
+            NativeMethods.HWND_TOPMOST,
+            0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE |
+            NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
+    }
+
+    private void RecoverOrbPresentation()
+    {
+        if (_isClosed) return;
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (_isClosed) return;
+            RefreshGeometry();
+            _lastBackdropSampleSeconds = -10;
+            _wasStaticEmptyPresented = false;
+            if (!_isEnabled) return;
+            EnsureVisibleAndTopMost();
+            _compactSurface.Release();
+            _fullSurface.Release();
+            SampleBackdropNow();
+            RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas);
+            WakePacer();
+        });
     }
 
     public void NotifyLiveStateUpdated(IReadOnlyList<LiveExplorerWindow> windows, bool pulseOnChange = false)
@@ -455,16 +515,21 @@ public sealed class CelestialOrbWindow : WinForms.Form
         _isClickThroughApplied = clickThrough;
     }
 
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => RecoverOrbPresentation();
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
-        if (_isClosed) return;
-        _dispatcher.BeginInvoke(() =>
+        if (e.Mode == PowerModes.Resume) RecoverOrbPresentation();
+    }
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason == SessionSwitchReason.SessionUnlock ||
+            e.Reason == SessionSwitchReason.ConsoleConnect ||
+            e.Reason == SessionSwitchReason.RemoteConnect)
         {
-            if (_isClosed) return;
-            RefreshGeometry();
-            _lastBackdropSampleSeconds = -10;
-            if (_isEnabled) WakePacer();
-        });
+            RecoverOrbPresentation();
+        }
     }
 
     private void StepAndRenderFrame(double now)
@@ -849,7 +914,21 @@ public sealed class CelestialOrbWindow : WinForms.Form
         _renderer.Render(canvas, (float)_fullDipW, (float)_fullDipH);
         canvas.Restore();
 
-        surface.Present(Handle, dstLeft, dstTop);
+        if (!surface.Present(Handle, dstLeft, dstTop))
+        {
+            EnsureVisibleAndTopMost();
+            surface.Release();
+            var retryCanvas = surface.BeginFrame(dstW, dstH);
+            if (retryCanvas != null)
+            {
+                retryCanvas.Save();
+                if (!forceFullSurface) retryCanvas.Translate(_fullPhysLeft - dstLeft, _fullPhysTop - dstTop);
+                retryCanvas.Scale((float)_dpiX, (float)_dpiY);
+                _renderer.Render(retryCanvas, (float)_fullDipW, (float)_fullDipH);
+                retryCanvas.Restore();
+                surface.Present(Handle, dstLeft, dstTop);
+            }
+        }
     }
 
     private void PresentTransparentClear()
@@ -883,6 +962,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
         if (actionKind == OrbActionKind.OpenThisPc)
         {
             _wasStaticEmptyPresented = false;
+            SyncOpenTransitionHooks();
             OpenThisPcRequested?.Invoke();
             return;
         }

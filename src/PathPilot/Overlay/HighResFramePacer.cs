@@ -20,6 +20,8 @@ internal sealed class HighResFramePacer : IDisposable
     private volatile bool _highFreq = true;
     private volatile bool _paused;
     private int _frameQueued;
+    private long _frameQueuedTickMs;
+    private const long StaleFrameTimeoutMs = 450;
 
     private readonly double _activeIntervalMs;
     private readonly double _dormantIntervalMs;
@@ -81,6 +83,7 @@ internal sealed class HighResFramePacer : IDisposable
     {
         _paused = false;
         _highFreq = true;
+        Interlocked.Exchange(ref _frameQueued, 0);
         if (_wakeEvent != IntPtr.Zero)
         {
             NativeMethods.SetEvent(_wakeEvent);
@@ -147,8 +150,17 @@ internal sealed class HighResFramePacer : IDisposable
                 if (!_running) break;
             }
 
+            // 若极端场景（锁屏安全桌面/待机切换）导致某次 WM_APP_FRAME_TICK 丢失，450ms 后自动解除在途锁自愈，绝不永久停摆
+            var nowTickMs = Environment.TickCount64;
+            if (Volatile.Read(ref _frameQueued) == 1 &&
+                nowTickMs - Volatile.Read(ref _frameQueuedTickMs) >= StaleFrameTimeoutMs)
+            {
+                Interlocked.Exchange(ref _frameQueued, 0);
+            }
+
             if (Interlocked.CompareExchange(ref _frameQueued, 1, 0) == 0)
             {
+                Volatile.Write(ref _frameQueuedTickMs, nowTickMs);
                 if (!NativeMethods.PostMessage(_targetHwnd, NativeMethods.WM_APP_FRAME_TICK, IntPtr.Zero, IntPtr.Zero))
                 {
                     Interlocked.Exchange(ref _frameQueued, 0);
