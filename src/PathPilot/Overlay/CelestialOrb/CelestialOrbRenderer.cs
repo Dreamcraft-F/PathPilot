@@ -239,8 +239,8 @@ public sealed class CelestialOrbRenderer : IDisposable
         _fontPathCurrent = new SKFont(_tfMedium, 13.5f) { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
         _fontGrid = new SKFont(_tfRegular, 12.0f) { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
         _fontAction = new SKFont(_tfRegular, 12.0f) { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
-        _fontNodeNormal = new SKFont(_tfMedium, 13.0f) { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
-        _fontNodeFocused = new SKFont(_tfMedium, 14.5f) { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
+        _fontNodeNormal = new SKFont(_tfMedium, 13.0f) { Subpixel = true, LinearMetrics = true, Hinting = SKFontHinting.None, Edging = SKFontEdging.SubpixelAntialias };
+        _fontNodeFocused = new SKFont(_tfMedium, 14.5f) { Subpixel = true, LinearMetrics = true, Hinting = SKFontHinting.None, Edging = SKFontEdging.SubpixelAntialias };
     }
 
     /// <summary>
@@ -633,8 +633,14 @@ public sealed class CelestialOrbRenderer : IDisposable
 
         _expandSpring.Target = _isOpen ? 1f : 0f;
         _expandSpring.Step(125f, 15.5f, dt);
-        // 细腻飞轮阻尼（近临界阻尼零回弹抖动）
+        // 细腻飞轮阻尼（近临界阻尼零回弹抖动，末端极小死区干脆收停避免超慢爬行拖尾）
         _orbitRotation.Step(42f, 12.6f, dt);
+        if (MathF.Abs(_orbitRotation.Target - _orbitRotation.Val) < 0.0006f &&
+            MathF.Abs(_orbitRotation.Vel) < 0.0035f)
+        {
+            _orbitRotation.Val = _orbitRotation.Target;
+            _orbitRotation.Vel = 0f;
+        }
         _stageFade.Step(95f, 14f, dt);
         _orbPulse = MathF.Max(0f, _orbPulse - dt * 1.9f);
 
@@ -1379,15 +1385,15 @@ public sealed class CelestialOrbRenderer : IDisposable
         }
 
         var font = isFocused ? _fontNodeFocused : _fontNodeNormal;
-        // 量化至 0.5px 档位避免浮点微变引发 Skia 字体网格抖动
-        font.Size = MathF.Round((12.5f + 1.8f * d + h * 0.6f) * 2f) * 0.5f;
+        // 运动星点采用无 Hinting + LinearMetrics 连续字号与亚像素定位，减速收停全程丝滑零步进跳动
+        font.Size = 12.5f + 1.8f * d + h * 0.6f;
 
         var labelText = isDropTarget ? "松手左右 50/50 并排" : TruncateText(w.CurrentFolder, font, 168f);
         var fw = MeasureText(font, labelText);
         _textPaint.Color = WithAlpha(
             isDropTarget ? theme.Accent : theme.Primary,
             (isFocused || isDropTarget ? 0.98f : (0.60f + 0.34f * d)) * a);
-        DrawTextAligned(canvas, labelText, lx, ly, font, _textPaint, align);
+        DrawTextAligned(canvas, labelText, lx, ly, font, _textPaint, align, snapToPixel: false);
 
         if (!isDragged)
         {
@@ -1465,6 +1471,9 @@ public sealed class CelestialOrbRenderer : IDisposable
     {
         _textPaint.Typeface = font.Typeface;
         _textPaint.TextSize = font.Size;
+        _textPaint.SubpixelText = font.Subpixel;
+        _textPaint.IsLinearText = font.LinearMetrics;
+        _textPaint.HintingLevel = font.Hinting == SKFontHinting.None ? SKPaintHinting.NoHinting : SKPaintHinting.Slight;
         return _textPaint.MeasureText(text);
     }
 
@@ -1475,20 +1484,20 @@ public sealed class CelestialOrbRenderer : IDisposable
         float centerY,
         SKFont font,
         SKPaint paint,
-        SKTextAlign align)
+        SKTextAlign align,
+        bool snapToPixel = true)
     {
         var metrics = font.Metrics;
         var baseline = centerY - (metrics.Ascent + metrics.Descent) * 0.5f;
-        var drawX = MathF.Round(align switch
+        var rawX = align switch
         {
             SKTextAlign.Center => x - MeasureText(font, text) * 0.5f,
             SKTextAlign.Right => x - MeasureText(font, text),
             _ => x
-        });
-        paint.Typeface = font.Typeface;
-        paint.TextSize = font.Size;
-        paint.SubpixelText = true;
-        canvas.DrawText(text, drawX, MathF.Round(baseline), paint);
+        };
+        var drawX = snapToPixel ? MathF.Round(rawX) : rawX;
+        var drawY = snapToPixel ? MathF.Round(baseline) : baseline;
+        canvas.DrawText(text, drawX, drawY, font, paint);
     }
 
     private string TruncateText(string text, SKFont font, float maxW)
