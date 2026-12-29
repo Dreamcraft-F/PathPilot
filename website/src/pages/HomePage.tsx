@@ -3,6 +3,7 @@ import { ArrowDown, ArrowRight, Download } from 'lucide-react';
 import { ClusterShowcaseDemo } from '../components/ClusterShowcaseDemo';
 import { HeroTheater } from '../components/HeroTheater';
 import { KeyboardShowcaseDemo } from '../components/KeyboardShowcaseDemo';
+import { OrbShowcaseDemo } from '../components/OrbShowcaseDemo';
 import { RefractionSplitDemo } from '../components/RefractionSplitDemo';
 
 const DOWNLOAD_URL =
@@ -211,13 +212,33 @@ export function HomePage({
       </section>
 
       {/* ====================================================================
-          CHAPTER 4: MONUMENTAL NUMBERS + THREE QUIET PILLARS
+          EXHIBIT 4: 在场星环 — Live Explorer Lifecycle, Instant Close & Sweep Clean
          ==================================================================== */}
       <section
-        id="gestures"
+        id="orb"
         className="scroll-mt-16 py-28 sm:py-36"
         style={{ backgroundColor: 'var(--bg-surface)' }}
       >
+        <div className="mx-auto grid max-w-[1120px] items-center gap-14 px-8 lg:grid-cols-12">
+          <div className="order-2 lg:order-1 lg:col-span-8">
+            <OrbShowcaseDemo siteDark={siteDark} />
+          </div>
+
+          <div className="order-1 lg:order-2 lg:col-span-4">
+            <h2 className="text-[32px] font-semibold leading-[1.18] tracking-[-0.03em] text-[var(--text-primary)] sm:text-[42px]">
+              在场星环
+            </h2>
+            <p className="mt-5 text-[16px] leading-[1.7] text-[var(--text-secondary)]">
+              透视桌面已开资源管理器，一触精准秒关，亦支持双星并排。
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* ====================================================================
+          CHAPTER 4: MONUMENTAL NUMBERS + THREE QUIET PILLARS
+         ==================================================================== */}
+      <section id="gestures" className="scroll-mt-16 py-28 sm:py-36">
         <div className="mx-auto max-w-[1120px] px-8">
           <div className="grid gap-12 sm:grid-cols-3">
             <div>
@@ -268,7 +289,7 @@ export function HomePage({
                 在场星环
               </h3>
               <p className="mt-3 text-[15px] leading-[1.7] text-[var(--text-secondary)]">
-                3D 星环透视已开资源管理器，拖拽双星左右 50/50 并排。
+                3D 星环透视已开资源管理器，一触秒关清场，亦可双星并排。
               </p>
             </div>
 
@@ -287,7 +308,11 @@ export function HomePage({
       {/* ====================================================================
           CHAPTER 5: PURE MINIMALIST DOWNLOAD FINALE
          ==================================================================== */}
-      <section id="download" className="scroll-mt-16 py-32 sm:py-44">
+      <section
+        id="download"
+        className="scroll-mt-16 py-32 sm:py-44"
+        style={{ backgroundColor: 'var(--bg-surface)' }}
+      >
         <div className="mx-auto max-w-[680px] px-8 text-center">
           <h2 className="text-[36px] font-semibold leading-[1.15] tracking-[-0.035em] text-[var(--text-primary)] sm:text-[50px]">
             解压即用，不留痕迹。
