@@ -23,7 +23,6 @@ public static class AppDataPaths
     public static bool IsPortableMode => Resolved.Value.IsPortable;
     public static string DatabasePath => Path.Combine(DataDirectory, "pathpilot.db");
     public static string SettingsPath => Path.Combine(DataDirectory, "settings.json");
-    public static string SessionPath => Path.Combine(DataDirectory, "session.json");
     public static string CrashLogPath => Path.Combine(DataDirectory, "crash.log");
 
     public static string GetExecutablePath()

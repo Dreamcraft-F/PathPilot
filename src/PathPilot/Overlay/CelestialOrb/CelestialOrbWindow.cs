@@ -68,7 +68,6 @@ public sealed class CelestialOrbWindow : WinForms.Form
     public event Action<LiveExplorerWindow>? WindowCloseRequested;
     public event Action<LiveExplorerWindow, LiveExplorerWindow>? SplitTileRequested;
     public event Action? ClearAllRequested;
-    public event Action? RestoreSessionRequested;
 
     protected override bool ShowWithoutActivation => true;
 
@@ -276,9 +275,9 @@ public sealed class CelestialOrbWindow : WinForms.Form
         WakePacer();
     }
 
-    public void NotifyLiveStateUpdated(IReadOnlyList<LiveExplorerWindow> windows, bool hasSavedSession, bool pulseOnChange = false)
+    public void NotifyLiveStateUpdated(IReadOnlyList<LiveExplorerWindow> windows, bool pulseOnChange = false)
     {
-        _renderer.SetLiveState(windows, hasSavedSession, pulseOnChange);
+        _renderer.SetLiveState(windows, pulseOnChange);
         if (_isEnabled && !_isClosed)
         {
             _wasIdlePresented = false;
@@ -517,7 +516,10 @@ public sealed class CelestialOrbWindow : WinForms.Form
     }
 
     /// <summary>
-    /// 展开瞬时单次捕获 1/4 分辨率桌面并通过 Skia 高斯模糊 + 熏黑曜石玻璃润色预烘焙为静态背景图（耗时约 3ms，展开期每帧 0 模糊开销）。
+    /// 方案 C · 自适应明暗光学亚克力预烘焙：
+    /// 1. 截屏后强制将每个 GDI 像素 Alpha 置为 0xFF（根治 GDI StretchBlt 第 4 字节为 0 导致高斯模糊变透明的 Bug）；
+    /// 2. 同步测算整屏真实平均亮度：亮白页面用均匀瓷白亚克力 + 深墨 3D 星环，暗色/壁纸用均匀深曜石亚克力 + 月白发光 3D 星环；
+    /// 3. 彻底取消径向渐变（零同心圆 8-bit 色带），全屏 sigma=20（等效 80px 光学散景）彻底融化底层文字与工具栏。
     /// </summary>
     private void CaptureFrostedBackdropOnce()
     {
@@ -563,62 +565,19 @@ public sealed class CelestialOrbWindow : WinForms.Form
                 return;
             }
 
-            // GDI StretchBlt 的第 4 字节为 0x00，用 Opaque 读取后再经高斯模糊与熏黑玻璃叠层输出 Premul
-            var srcInfo = new SKImageInfo(smallW, smallH, SKColorType.Bgra8888, SKAlphaType.Opaque);
-            using var rawImg = SKImage.FromPixelCopy(srcInfo, bits, smallW * 4);
-            if (rawImg == null) return;
+            var pixelCount = smallW * smallH;
+            var rawPixels = new int[pixelCount];
+            Marshal.Copy(bits, rawPixels, 0, pixelCount);
 
-            var dstInfo = new SKImageInfo(smallW, smallH, SKColorType.Bgra8888, SKAlphaType.Premul);
-            using var blurSurf = SKSurface.Create(dstInfo);
-            if (blurSurf == null) return;
-
-            var c = blurSurf.Canvas;
-            c.Clear(new SKColor(9, 12, 18, 255));
-
-            // 1. 强光学高斯模糊（1/4 屏 sigma=14 ≈ 全屏 56px 徕卡虚化景深，彻底融化底层窗口文字与工具栏）
-            using (var blurFilter = SKImageFilter.CreateBlur(14f, 14f, SKShaderTileMode.Clamp))
-            using (var blurPaint = new SKPaint { IsAntialias = true, ImageFilter = blurFilter })
+            var (baked, stageIsDark) = BakeAdaptiveAcrylicBackdrop(rawPixels, smallW, smallH, _fullPhysW, _fullPhysH);
+            if (baked != null)
             {
-                c.DrawImage(rawImg, 0f, 0f, blurPaint);
+                _renderer.SetFrostedBackdrop(baked, stageIsDark);
             }
-
-            // 2. 熏黑曜石光学玻璃润色 + 轻径向聚光暗角（兼顾纯白窗口与暗色桌面的高级质感与清晰对比度）
-            using (var tintShader = SKShader.CreateRadialGradient(
-                new SKPoint(smallW * 0.5f, smallH * 0.54f),
-                MathF.Max(smallW, smallH) * 0.72f,
-                new[]
-                {
-                    new SKColor(10, 13, 20, 206), // 中央通透深曜石玻璃 (81%)
-                    new SKColor(8, 10, 16, 224),  // 中圈沉静聚光 (88%)
-                    new SKColor(6, 8, 13, 236)    // 边缘电影暗角 (92%)
-                },
-                new[] { 0f, 0.55f, 1f },
-                SKShaderTileMode.Clamp))
-            using (var tintPaint = new SKPaint { Shader = tintShader })
-            {
-                c.DrawRect(0f, 0f, smallW, smallH, tintPaint);
-            }
-
-            using var smallFrosted = blurSurf.Snapshot();
-            if (smallFrosted == null) return;
-
-            // 一次性放大预烘焙至全幅 1:1 设备像素尺寸，使展开期间每帧走纯 SIMD memcpy (<1ms/帧)
-            var fullInfo = new SKImageInfo(_fullPhysW, _fullPhysH, SKColorType.Bgra8888, SKAlphaType.Premul);
-            using var fullSurf = SKSurface.Create(fullInfo);
-            if (fullSurf == null)
-            {
-                _renderer.SetFrostedBackdrop(smallFrosted.ToRasterImage());
-                return;
-            }
-            using (var upscalePaint = new SKPaint { IsAntialias = false, FilterQuality = SKFilterQuality.Low, BlendMode = SKBlendMode.Src })
-            {
-                fullSurf.Canvas.DrawImage(smallFrosted, new SKRect(0f, 0f, _fullPhysW, _fullPhysH), upscalePaint);
-            }
-            _renderer.SetFrostedBackdrop(fullSurf.Snapshot());
         }
         catch
         {
-            // 若采样失败自动回退纯渐变幕布
+            // 若采样失败自动回退纯色幕布
         }
         finally
         {
@@ -627,6 +586,87 @@ public sealed class CelestialOrbWindow : WinForms.Form
             if (memDc != IntPtr.Zero) NativeMethods.DeleteDC(memDc);
             NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
         }
+    }
+
+    /// <summary>
+    /// 纯内存自适应明暗亚克力光学烘焙管线（可供单元测试直接验证 Alpha=255 不透明性与真实模糊散景）。
+    /// </summary>
+    public static (SKImage? Backdrop, bool StageIsDark) BakeAdaptiveAcrylicBackdrop(
+        int[] bgraPixels,
+        int smallW,
+        int smallH,
+        int targetW,
+        int targetH)
+    {
+        if (bgraPixels.Length < smallW * smallH || smallW <= 0 || smallH <= 0)
+            return (null, true);
+
+        // 1. 强制 Alpha = 0xFF 修复 GDI StretchBlt 透明通道，并单遍测算全屏平均亮度
+        double lumSum = 0;
+        var total = smallW * smallH;
+        const int alphaMask = unchecked((int)0xFF000000);
+        for (var i = 0; i < total; i++)
+        {
+            var px = bgraPixels[i] | alphaMask;
+            bgraPixels[i] = px;
+            var b = px & 0xFF;
+            var g = (px >> 8) & 0xFF;
+            var r = (px >> 16) & 0xFF;
+            lumSum += 0.299 * r + 0.587 * g + 0.114 * b;
+        }
+
+        var avgLum = (float)(lumSum / (total * 255.0));
+        var stageIsDark = avgLum <= 0.55f;
+
+        // 2. 用 Premul SKBitmap 承载已修复 Alpha=255 的截屏像素，确保高斯模糊 100% 生效
+        var smallInfo = new SKImageInfo(smallW, smallH, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var srcBmp = new SKBitmap(smallInfo);
+        Marshal.Copy(bgraPixels, 0, srcBmp.GetPixels(), total);
+        using var rawImg = SKImage.FromBitmap(srcBmp);
+        if (rawImg == null) return (null, stageIsDark);
+
+        using var blurSurf = SKSurface.Create(smallInfo);
+        if (blurSurf == null) return (null, stageIsDark);
+
+        var c = blurSurf.Canvas;
+        c.Clear(stageIsDark ? new SKColor(11, 15, 22, 255) : new SKColor(246, 247, 250, 255));
+
+        // 3. 强光学高斯模糊（1/4 屏 sigma=20 ≈ 全屏 80px 柔顺光学散景，彻底消除文字/图标重影）
+        using (var blurFilter = SKImageFilter.CreateBlur(20f, 20f, SKShaderTileMode.Clamp))
+        using (var blurPaint = new SKPaint { IsAntialias = true, ImageFilter = blurFilter })
+        {
+            c.DrawImage(rawImg, 0f, 0f, blurPaint);
+        }
+
+        // 4. 100% 均匀亚克力材质层（零径向渐变 = 彻底消灭同心圆 8-bit 色带！）
+        var acrylicTint = stageIsDark
+            ? new SKColor(11, 15, 22, 180)   // 深曜石亚克力 (70.6%)
+            : new SKColor(246, 247, 250, 184); // 瓷白亚克力 (72.2%)
+        using (var tintPaint = new SKPaint { Color = acrylicTint, Style = SKPaintStyle.Fill })
+        {
+            c.DrawRect(0f, 0f, smallW, smallH, tintPaint);
+        }
+
+        using var smallFrosted = blurSurf.Snapshot();
+        if (smallFrosted == null) return (null, stageIsDark);
+
+        // 5. 一次性放大至 1:1 设备像素尺寸（含低振幅亚克力微颗粒抗色带），展开期每帧走纯 SIMD memcpy
+        var fullInfo = new SKImageInfo(Math.Max(1, targetW), Math.Max(1, targetH), SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var fullSurf = SKSurface.Create(fullInfo);
+        if (fullSurf == null) return (smallFrosted.ToRasterImage(), stageIsDark);
+
+        using (var upscalePaint = new SKPaint
+        {
+            IsAntialias = false,
+            IsDither = true,
+            FilterQuality = SKFilterQuality.Low,
+            BlendMode = SKBlendMode.Src
+        })
+        {
+            fullSurf.Canvas.DrawImage(smallFrosted, new SKRect(0f, 0f, targetW, targetH), upscalePaint);
+        }
+
+        return (fullSurf.Snapshot(), stageIsDark);
     }
 
     private void InstallWheelHook()
@@ -743,11 +783,18 @@ public sealed class CelestialOrbWindow : WinForms.Form
         var wasOpen = _renderer.IsOpen;
 
         _renderer.UpdatePointer(localX, localY, true);
-        _renderer.BeginLeftButtonDown(localX, localY, out var actionKind, out var shouldClose);
+        _renderer.BeginLeftButtonDown(localX, localY, out var actionKind, out var directActivateWin, out var shouldClose);
 
         if (!wasOpen && _renderer.IsOpen)
         {
             OnTransitionToOpened();
+            return;
+        }
+
+        if (directActivateWin != null)
+        {
+            SyncOpenTransitionHooks();
+            WindowActivateRequested?.Invoke(directActivateWin);
             return;
         }
 
@@ -757,15 +804,6 @@ public sealed class CelestialOrbWindow : WinForms.Form
             _renderer.Close();
             SyncOpenTransitionHooks();
             ClearAllRequested?.Invoke();
-            return;
-        }
-
-        if (actionKind == OrbActionKind.RestoreSession)
-        {
-            _renderer.TriggerOrbPulse(1.25f);
-            _renderer.Close();
-            SyncOpenTransitionHooks();
-            RestoreSessionRequested?.Invoke();
             return;
         }
 

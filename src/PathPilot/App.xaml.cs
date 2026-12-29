@@ -50,7 +50,6 @@ public partial class App : System.Windows.Application
     private readonly TerminalLauncher _terminalLauncher = new();
     private readonly StartupManager _startupManager = new();
     private readonly DirectorySnapshotReader _snapshotReader = new();
-    private SessionSnapshotStore? _sessionStore;
     private LiveExplorerService? _liveExplorerService;
 
     private FluidWaveRenderer? _renderer;
@@ -135,9 +134,8 @@ public partial class App : System.Windows.Application
         _explorerMonitor.ExplorerLocationChanged += OnExplorerLocationChanged;
         _explorerMonitor.LiveWindowsChanged += OnLiveExplorerWindowsChanged;
 
-        // 2.5 初始化模块 B「在场资源管理器与现场守护」服务（固定单槽 < 2KB 快照）
-        _sessionStore = new SessionSnapshotStore();
-        _liveExplorerService = new LiveExplorerService(_shellInterop, _snapshotReader, _sessionStore);
+        // 2.5 初始化模块 B「在场资源管理器」服务（极简纯粹，不留冗余恢复现场）
+        _liveExplorerService = new LiveExplorerService(_shellInterop, _snapshotReader);
         _liveExplorerService.LiveStateUpdated += OnLiveExplorerStateUpdated;
 
         // 3. 初始化模块 A「活体光波」渲染器与原生零拷贝宿主窗口
@@ -175,7 +173,6 @@ public partial class App : System.Windows.Application
         _orbWindow.WindowCloseRequested += OnLiveWindowCloseRequested;
         _orbWindow.SplitTileRequested += OnLiveSplitTileRequested;
         _orbWindow.ClearAllRequested += OnLiveClearAllRequested;
-        _orbWindow.RestoreSessionRequested += OnLiveRestoreSessionRequested;
 
         // 4. 先立刻展示已落库记录抢跑首帧，后台延迟执行路径存在性校验与首次空库导入，最大化冷启动速度
         _cachedValidRecords = _repository.GetActiveRecords(300);
@@ -210,7 +207,6 @@ public partial class App : System.Windows.Application
 
         SetupTrayIcon();
         SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
-        SystemEvents.SessionEnding += OnSystemSessionEnding;
 
         _overlayWindow.SetModuleEnabled(_settings.EnableFluidWave);
         _overlayWindow.Show();
@@ -577,11 +573,11 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private void OnLiveExplorerStateUpdated(IReadOnlyList<LiveExplorerWindow> windows, bool hasSavedSession)
+    private void OnLiveExplorerStateUpdated(IReadOnlyList<LiveExplorerWindow> windows)
     {
         Dispatcher.BeginInvoke(() =>
         {
-            _orbWindow?.NotifyLiveStateUpdated(windows, hasSavedSession, pulseOnChange: false);
+            _orbWindow?.NotifyLiveStateUpdated(windows, pulseOnChange: false);
         });
     }
 
@@ -626,7 +622,7 @@ public partial class App : System.Windows.Application
         var count = _liveExplorerService.ClearAllWindows();
         if (count > 0)
         {
-            _orbWindow?.ShowWhisper($"已全部关闭 {count} 个资源管理器 · 现场已留存");
+            _orbWindow?.ShowWhisper($"已全部关闭 {count} 个资源管理器");
         }
 
         _ = Task.Run(async () =>
@@ -634,25 +630,6 @@ public partial class App : System.Windows.Application
             await Task.Delay(320);
             await RefreshLiveExplorerAsync(includeSnapshots: false, pulseOnChange: false);
         });
-    }
-
-    private async void OnLiveRestoreSessionRequested()
-    {
-        if (_liveExplorerService == null) return;
-        var opened = await _liveExplorerService.RestoreLastSessionAsync();
-        if (opened > 0)
-        {
-            _orbWindow?.ShowWhisper($"已还原 {opened} 个资源管理器现场");
-        }
-        else
-        {
-            _orbWindow?.ShowWhisper("上次现场中的目录已不存在");
-        }
-    }
-
-    private void OnSystemSessionEnding(object sender, SessionEndingEventArgs e)
-    {
-        _liveExplorerService?.SaveCurrentSessionSnapshot();
     }
 
     private void SwitchDock(DockEdge edge)
@@ -823,7 +800,6 @@ public partial class App : System.Windows.Application
     protected override void OnExit(ExitEventArgs e)
     {
         SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
-        SystemEvents.SessionEnding -= OnSystemSessionEnding;
         _existenceTimer?.Stop();
         _explorerMonitor?.Dispose();
         _dwellTracker?.Dispose();

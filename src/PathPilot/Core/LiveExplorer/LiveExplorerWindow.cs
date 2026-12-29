@@ -5,7 +5,9 @@ namespace PathPilot.Core.LiveExplorer;
 public sealed record LiveExplorerEntry(string Name, bool IsDirectory);
 
 /// <summary>
-/// 当前系统内一个已打开的文件资源管理器窗口（按顶层 CabinetWClass 窗口去重，多标签页取当前激活标签目录）。
+/// 当前系统内一个已打开且可见的文件资源管理器窗口（按顶层 CabinetWClass 窗口去重，多标签页取当前激活标签）：
+/// - 支持真实文件系统目录（带完整左到右地址栏与顶层只读目录透视）；
+/// - 仅在模块 B 感知停留在「主文件夹 / 此电脑」等虚拟壳页面的可见窗口（绝不写入模块 A 光波历史）。
 /// </summary>
 public sealed class LiveExplorerWindow
 {
@@ -17,6 +19,7 @@ public sealed class LiveExplorerWindow
     public IReadOnlyList<LiveExplorerEntry> Entries { get; set; } = Array.Empty<LiveExplorerEntry>();
     public int MoreCount { get; set; }
     public bool IsSnapshotLoaded { get; set; }
+    public bool IsVirtualShell { get; init; }
 
     public string Key => Hwnd != IntPtr.Zero ? Hwnd.ToInt64().ToString() : NormPath;
 
@@ -32,8 +35,48 @@ public sealed class LiveExplorerWindow
             DisplayPath = display,
             NormPath = norm,
             ParentSegments = parents,
-            CurrentFolder = current
+            CurrentFolder = current,
+            IsVirtualShell = false
         };
+    }
+
+    public static LiveExplorerWindow CreateVirtual(IntPtr hwnd, string rawWindowTitle)
+    {
+        var title = CleanVirtualWindowTitle(rawWindowTitle);
+        return new LiveExplorerWindow
+        {
+            Hwnd = hwnd,
+            DisplayPath = title,
+            NormPath = "virtual:" + title.ToLowerInvariant(),
+            ParentSegments = Array.Empty<string>(),
+            CurrentFolder = title,
+            Entries = Array.Empty<LiveExplorerEntry>(),
+            MoreCount = 0,
+            IsSnapshotLoaded = true,
+            IsVirtualShell = true
+        };
+    }
+
+    public static string CleanVirtualWindowTitle(string? rawTitle)
+    {
+        if (string.IsNullOrWhiteSpace(rawTitle)) return "文件资源管理器";
+        var t = rawTitle.Trim();
+        string[] suffixes =
+        {
+            " - 文件资源管理器",
+            " - File Explorer",
+            " - Windows 资源管理器",
+            " 和另外"
+        };
+        foreach (var suffix in suffixes)
+        {
+            var idx = t.IndexOf(suffix, StringComparison.OrdinalIgnoreCase);
+            if (idx > 0)
+            {
+                t = t[..idx].Trim();
+            }
+        }
+        return string.IsNullOrWhiteSpace(t) ? "文件资源管理器" : t;
     }
 
     /// <summary>
@@ -50,7 +93,6 @@ public sealed class LiveExplorerWindow
             return (Array.Empty<string>(), string.Empty);
         }
 
-        // 盘符根目录（例如 D:\）
         if (cleaned.Length == 3 && cleaned[1] == ':' && cleaned[2] == '\\')
         {
             return (Array.Empty<string>(), cleaned);

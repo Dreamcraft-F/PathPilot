@@ -21,7 +21,94 @@
     #backdrop {
       position: fixed; inset: 0;
       transition: background 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+      overflow: hidden;
     }
+
+    /* Realistic simulated desktop UI underneath so user can truly judge legibility & blur! */
+    #desktopMock {
+      position: fixed; inset: 0 0 42px 0;
+      pointer-events: none; z-index: 1;
+      opacity: 1;
+    }
+    .mock-chat {
+      max-width: 760px; margin: 78px auto 0; padding: 0 36px;
+      font-size: 14px; line-height: 1.85;
+    }
+    .mock-chat h2 { font-size: 16px; font-weight: 600; margin-bottom: 10px; }
+    .mock-chat p { margin-bottom: 14px; opacity: 0.86; }
+    .mock-chat .bubble {
+      display: inline-block; padding: 8px 14px; border-radius: 10px;
+      margin: 6px 0 16px; float: right; clear: both; font-size: 13.5px;
+    }
+    .mock-sidebar {
+      position: absolute; left: 22px; top: 72px; width: 170px;
+      font-size: 12.5px; line-height: 2.3; opacity: 0.65;
+    }
+    .mock-icons-grid {
+      position: absolute; left: 22px; top: 32px;
+      display: grid; grid-template-columns: repeat(3, 66px); gap: 18px 12px;
+    }
+    .mock-icon-item {
+      display: flex; flex-direction: column; align-items: center; gap: 6px;
+      font-size: 11px; color: rgba(240, 245, 252, 0.88);
+      text-shadow: 0 1px 3px rgba(0,0,0,0.75);
+    }
+    .mock-icon-box {
+      width: 34px; height: 34px; border-radius: 8px;
+      background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.22);
+    }
+    .mock-planet {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -48%);
+      width: 680px; height: 680px; border-radius: 50%;
+      background: radial-gradient(circle at 38% 36%, rgba(86, 198, 224, 0.42) 0%, rgba(28, 102, 148, 0.48) 42%, rgba(10, 30, 54, 0.65) 75%, transparent 100%);
+      box-shadow: inset -48px -32px 90px rgba(4, 10, 24, 0.85), 0 0 110px rgba(46, 152, 196, 0.22);
+    }
+
+    /* 3 Backdrop Comparison Layer (sits right beneath Canvas #stage!) */
+    #orbBackdropLayer {
+      position: fixed; inset: 0 0 42px 0;
+      pointer-events: none; z-index: 4;
+      opacity: 0;
+      transition: background 0.35s ease;
+    }
+    #orbBackdropLayer.mode-optical {
+      background: rgba(8, 11, 17, 0.78);
+      backdrop-filter: blur(34px) saturate(135%);
+      -webkit-backdrop-filter: blur(34px) saturate(135%);
+    }
+    #orbBackdropLayer.mode-local {
+      background: transparent;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+    #orbBackdropLayer.mode-acrylic.acrylic-dark {
+      background: rgba(12, 16, 24, 0.72);
+      backdrop-filter: blur(24px) saturate(130%);
+      -webkit-backdrop-filter: blur(24px) saturate(130%);
+    }
+    #orbBackdropLayer.mode-acrylic.acrylic-light {
+      background: rgba(247, 248, 250, 0.72);
+      backdrop-filter: blur(28px) saturate(135%);
+      -webkit-backdrop-filter: blur(28px) saturate(135%);
+    }
+    #acrylicGrain {
+      position: absolute; inset: 0; opacity: 0; pointer-events: none;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.055'/%3E%3C/svg%3E");
+    }
+    #orbBackdropLayer.mode-acrylic #acrylicGrain { opacity: 1; }
+
+    /* Mode B: Local feathered nebula cloud (zero full-screen fog, zero hard edges, zero banding!) */
+    #localNebulaCloud {
+      position: absolute; left: 50%; top: 53%;
+      width: 1080px; height: 590px;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      background: rgba(9, 12, 18, 0.86);
+      filter: blur(68px);
+      opacity: 0;
+      pointer-events: none;
+    }
+    #orbBackdropLayer.mode-local #localNebulaCloud { opacity: 1; }
 
     #mockScrollbar {
       position: fixed; right: 3px; top: 58px; bottom: 52px; width: 6px;
@@ -94,7 +181,13 @@
   </style>
 </head>
 <body>
-  <div id="backdrop"></div>
+  <div id="backdrop">
+    <div id="desktopMock"></div>
+  </div>
+  <div id="orbBackdropLayer" class="mode-optical">
+    <div id="acrylicGrain"></div>
+    <div id="localNebulaCloud"></div>
+  </div>
   <div id="mockScrollbar"><div class="thumb"></div></div>
   <canvas id="stage"></canvas>
 
@@ -108,12 +201,18 @@
   </div>
 
   <div class="hud dark" id="hud">
-    <div class="swatch-group" title="切换真实桌面背景">
-      <div class="swatch active" data-bg="obsidian" style="background:#0B0D13;" title="暗色 IDE"></div>
-      <div class="swatch" data-bg="paper" style="background:#F8F8F6;" title="纯白网页"></div>
-      <div class="swatch" data-bg="sand" style="background:#E6E1D7;" title="暖灰文档"></div>
-      <div class="swatch" data-bg="aurora" style="background:linear-gradient(135deg,#0B2738,#1F6E7A,#2C3B66);" title="彩色壁纸"></div>
+    <div class="swatch-group" title="切换真实底层窗口/桌面">
+      <div class="swatch active" data-bg="paper" style="background:#F8F8F6;" title="纯白对话/文档窗口"></div>
+      <div class="swatch" data-bg="aurora" style="background:linear-gradient(135deg,#0B2738,#1F6E7A,#2C3B66);" title="星球桌面壁纸"></div>
+      <div class="swatch" data-bg="obsidian" style="background:#0B0D13;" title="暗色 IDE"></div>
+      <div class="swatch" data-bg="sand" style="background:#E6E1D7;" title="浅色资源管理器"></div>
     </div>
+
+    <div class="divider"></div>
+
+    <button class="action-btn on" data-mode="optical">A · 深邃光学虚化</button>
+    <button class="action-btn" data-mode="local">B · 局部羽化暗云</button>
+    <button class="action-btn" data-mode="acrylic">C · 自适应明暗亚克力</button>
 
     <div class="divider"></div>
 
@@ -332,19 +431,48 @@
     const canvas = document.getElementById('stage');
     const ctx = canvas.getContext('2d');
     const backdropEl = document.getElementById('backdrop');
+    const desktopMockEl = document.getElementById('desktopMock');
+    const orbBackdropEl = document.getElementById('orbBackdropLayer');
     const taskbarEl = document.getElementById('taskbar');
     const hudEl = document.getElementById('hud');
 
+    const STAGE_DARK = {
+      dark: true,
+      primary: [242, 246, 252],
+      secondary: [176, 190, 210],
+      muted: [126, 140, 160],
+      accent: [244, 185, 66],
+      danger: [238, 122, 114],
+      tint: [208, 226, 250],
+      beam: [194, 218, 248]
+    };
+
+    const STAGE_LIGHT = {
+      dark: false,
+      primary: [20, 25, 36],
+      secondary: [78, 90, 108],
+      muted: [118, 130, 146],
+      accent: [194, 112, 0],
+      danger: [196, 68, 62],
+      tint: [68, 96, 132],
+      beam: [82, 114, 152]
+    };
+
+    function getStageTheme() {
+      if (backdropMode === 'acrylic' && !theme.dark) return STAGE_LIGHT;
+      return STAGE_DARK;
+    }
+
     let W = window.innerWidth, H = window.innerHeight, DPR = 1;
-    let bgKey = 'obsidian';
+    let bgKey = 'paper';
+    let backdropMode = 'optical';
     let theme = BACKGROUNDS[bgKey];
     let showWaveA = true;
 
     let windows = structuredClone(INITIAL_WINDOWS);
-    let lastSnapshot = null;
     let extraIdx = 0;
 
-    let expandSpring = new Spring(0);
+    let expandSpring = new Spring(1);
     // Natural free orbital rotation (mouse hover NEVER rotates the ring; wheel glides smoothly)
     let orbitRotation = new Spring(0);
     // Selection mode: 'orbit' tracks whichever star is currently inside the front focus range;
@@ -358,7 +486,9 @@
     let gazeX = new Spring(0);
     let gazeY = new Spring(0);
     let orbPulse = 0;
-    let isOpenState = false;
+    let isOpenState = true;
+    let hoveredStage = false;
+    let stageHit = null;
 
     let mouseX = -999, mouseY = -999, mouseIn = false;
     let time = 0;
@@ -548,11 +678,11 @@
       ctx.arc(cx, cy, 3.0 + breath * 0.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // 4. Always-On Levitated Directory Preview right above the central pedestal!
+      // 4. Always-On Levitated Directory Preview right above the central pedestal (clickable to jump!)
+      stageHit = null;
       if (activeWin) {
         const pa = a * sf;
-        const floatY = Math.sin(time * 1.25) * 1.8; // Subtle weightless levitation breath!
-        const baseY = stageY + floatY;
+        const baseY = Math.round(stageY);
         const maxW = Math.min(520, cam.radius * 1.20);
 
         // Unified 13.5px full address-bar path
@@ -562,18 +692,28 @@
         const parentW = ctx.measureText(parentStr).width;
         ctx.font = getFont(500, 13.5);
         const curW = ctx.measureText(activeWin.currentFolder).width;
-        let px = cx - (parentW + curW) * 0.5;
+        const totalPathW = parentW + curW;
+        let px = cx - totalPathW * 0.5;
 
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.font = getFont(400, 13.5);
-        ctx.fillStyle = rgba(theme.secondary, 0.58 * pa);
+        ctx.fillStyle = rgba(theme.secondary, (hoveredStage ? 0.78 : 0.62) * pa);
         ctx.fillText(parentStr, px, pathY);
         px += parentW;
 
         ctx.font = getFont(500, 13.5);
-        ctx.fillStyle = rgba(theme.primary, 0.96 * pa);
+        ctx.fillStyle = rgba(hoveredStage ? theme.accent : theme.primary, 0.98 * pa);
         ctx.fillText(activeWin.currentFolder, px, pathY);
+
+        if (hoveredStage) {
+          ctx.strokeStyle = rgba(theme.accent, 0.76 * pa);
+          ctx.lineWidth = 1.0;
+          ctx.beginPath();
+          ctx.moveTo(cx - totalPathW * 0.5, pathY + 11);
+          ctx.lineTo(cx + totalPathW * 0.5, pathY + 11);
+          ctx.stroke();
+        }
 
         // Clean 3-column monochrome folder/file grid (12px)
         const dirs = activeWin.entries.filter(e => e.kind === 'dir');
@@ -586,6 +726,7 @@
         const remaining = activeWin.moreCount + Math.max(0, ordered.length - shown.length);
         const totalSlots = shown.length + (remaining > 0 ? 1 : 0);
         const actualCols = Math.min(cols, totalSlots);
+        const rows = Math.max(1, Math.ceil(totalSlots / cols));
         const startX = cx - (actualCols * colW) * 0.5 + 8;
         const gridTopY = baseY - 8;
 
@@ -599,11 +740,11 @@
           const iy = gridTopY + r * rowH;
 
           if (item.kind === 'dir') {
-            drawFolderIcon(ix, iy - 5.5, rgba(theme.primary, 0.72 * pa));
-            ctx.fillStyle = rgba(theme.primary, 0.88 * pa);
+            drawFolderIcon(ix, iy - 5.5, rgba(theme.primary, 0.74 * pa));
+            ctx.fillStyle = rgba(theme.primary, 0.90 * pa);
           } else {
-            drawFileIcon(ix, iy - 5.5, rgba(theme.secondary, 0.58 * pa));
-            ctx.fillStyle = rgba(theme.secondary, 0.74 * pa);
+            drawFileIcon(ix, iy - 5.5, rgba(theme.secondary, 0.62 * pa));
+            ctx.fillStyle = rgba(theme.secondary, 0.78 * pa);
           }
           ctx.fillText(truncateText(item.name, colW - 26), ix + 16, iy);
         }
@@ -611,16 +752,23 @@
         if (remaining > 0) {
           const c = shown.length % cols;
           const r = Math.floor(shown.length / cols);
-          ctx.fillStyle = rgba(theme.muted, 0.62 * pa);
+          ctx.fillStyle = rgba(theme.muted, 0.68 * pa);
           ctx.fillText(`+${remaining}`, startX + c * colW + 4, gridTopY + r * rowH);
         }
+
+        const hitW = Math.max(totalPathW + 32, actualCols * colW + 12);
+        stageHit = {
+          x: cx - hitW * 0.5,
+          y: pathY - 16,
+          w: hitW,
+          h: (gridTopY + rows * rowH) - (pathY - 16) + 8
+        };
       }
 
-      // 5. Quiet bottom actions (well clear below front-center star!)
+      // 5. Quiet bottom action (纯全部关闭，不再保留恢复现场)
       const actY = H - 64;
       const acts = [];
       if (windows.length > 0) acts.push({ kind: 'clearAll', label: `全部关闭`, col: theme.danger });
-      if (lastSnapshot) acts.push({ kind: 'restore', label: `恢复上次现场`, col: theme.accent });
 
       if (acts.length > 0) {
         ctx.font = getFont(400, 12);
@@ -691,9 +839,9 @@
     }
 
     function rotateOrbitByWheel(e) {
-      if (windows.length <= 1) return;
+      if (windows.length === 0) return;
       const rawDelta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
-      // Fine, silky orbital glide (~17° per standard mouse wheel click; continuous on touchpads)
+      // Fine, silky orbital glide (~17° per standard mouse wheel click; works even with 1 window!)
       const deltaAngle = clamp(rawDelta / 120, -1.5, 1.5) * 0.30;
       selectionMode = 'orbit';
       selectedWinId = null;
@@ -703,8 +851,8 @@
     }
 
     function stepOrbitByKey(dir) {
-      if (windows.length <= 1) return;
-      const stepAng = (Math.PI * 2) / windows.length;
+      if (windows.length === 0) return;
+      const stepAng = (Math.PI * 2) / Math.max(1, windows.length);
       selectionMode = 'orbit';
       selectedWinId = null;
       hoveredWinId = null;
@@ -717,15 +865,64 @@
       whisperAlpha = 2.2;
     }
 
+    function renderDesktopMock(key) {
+      if (key === 'paper' || key === 'sand') {
+        const fg = '#1E2430';
+        const bubBg = key === 'paper' ? '#ECEEF2' : '#DCD6CA';
+        desktopMockEl.style.color = fg;
+        desktopMockEl.innerHTML = `
+          <div class="mock-sidebar">
+            <div>+ 新建对话</div><div>PathPilot v1.1</div><div>在场星环设计</div><div>背景虚化对比</div><div>系统架构文档</div>
+          </div>
+          <div class="mock-chat">
+            <div class="bubble" style="background:${bubBg}">星环的背景应该怎么处理？</div>
+            <div style="clear:both"></div>
+            <h2>PathPilot · 背景光学层次对比测试场景</h2>
+            <p>这段真实高对比度文字用于检验展开 3D 星环后，底层白底文档、聊天记录或资源管理器工具栏会不会与上方的浮空目录文字产生穿透重影干扰。</p>
+            <p>你可以点击顶部按钮自由切换 <strong>A · 真光学虚化</strong>、<strong>B · 局部暗云</strong>、<strong>C · 深色亚克力</strong>，再切到星球壁纸与暗色 IDE 对比真实观感。</p>
+            <p style="opacity:0.62">D:\\Workspace\\Projects\\PathPilot · 排序 · 查看 · 名称 · 修改日期 · 类型 · 大小</p>
+          </div>`;
+      } else if (key === 'aurora') {
+        desktopMockEl.style.color = '#E8F4FA';
+        desktopMockEl.innerHTML = `
+          <div class="mock-planet"></div>
+          <div class="mock-icons-grid">
+            ${['此电脑','回收站','Typora','ToDesk','VS Code','Bandizip','Antigravity','IntelliJ','笔记目录'].map(n => `
+              <div class="mock-icon-item"><div class="mock-icon-box"></div><span>${n}</span></div>
+            `).join('')}
+          </div>`;
+      } else {
+        desktopMockEl.style.color = '#B8C4D8';
+        desktopMockEl.innerHTML = `
+          <div class="mock-sidebar" style="opacity:0.45">
+            <div>src/PathPilot</div><div>Overlay/CelestialOrb</div><div>FluidWaveRenderer.cs</div><div>ShellInterop.cs</div>
+          </div>
+          <div class="mock-chat" style="opacity:0.42">
+            <h2>CelestialOrbRenderer.cs</h2>
+            <p>public sealed class CelestialOrbRenderer : IDisposable { /* 0° level 3D Saturn ring */ }</p>
+            <p>private static ProjPoint Project3DOrbit(float angle, float radius, float pitchRad, float cx, float cy)</p>
+          </div>`;
+      }
+    }
+
+    function applyBackdropMode(mode) {
+      backdropMode = mode;
+      const sub = mode === 'acrylic' ? (theme.dark ? ' acrylic-dark' : ' acrylic-light') : '';
+      orbBackdropEl.className = 'mode-' + mode + sub;
+      document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+    }
+
     function applyBackground(key) {
       bgKey = key;
       theme = BACKGROUNDS[key];
       backdropEl.style.background = theme.css;
+      renderDesktopMock(key);
       taskbarEl.style.background = theme.taskbarBg;
       taskbarEl.style.color = theme.taskbarColor;
       taskbarEl.style.borderTopColor = theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(20,24,34,0.08)';
       hudEl.className = 'hud ' + (theme.dark ? 'dark' : 'light');
       document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('active', s.dataset.bg === key));
+      applyBackdropMode(backdropMode);
     }
 
     function spawnReturnPearl(sx, sy, tx, ty) {
@@ -741,9 +938,6 @@
       const idx = windows.findIndex(w => w.id === id);
       if (idx < 0) return;
       const w = windows[idx];
-      if (windows.length === 1 && !lastSnapshot) {
-        lastSnapshot = structuredClone(windows);
-      }
       const cam = get3DCamera();
       const vis = nodeVis.get(id);
       spawnReturnPearl(ox ?? vis?.x ?? cam.cx, oy ?? vis?.y ?? cam.cy, cam.cx, cam.cy);
@@ -754,6 +948,7 @@
         selectedWinId = null;
         selectionMode = 'orbit';
       }
+      if (windows.length === 0) isOpenState = false;
       stageFade.val = 0.4;
       stageFade.target = 1;
       showWhisper(`已关闭 · ${w.fullPath}`);
@@ -761,7 +956,6 @@
 
     function clearAllWindows() {
       if (windows.length === 0) return;
-      lastSnapshot = structuredClone(windows);
       const orb = getOrbPos();
       for (const w of windows) {
         const vis = nodeVis.get(w.id);
@@ -774,17 +968,7 @@
       selectedWinId = null;
       selectionMode = 'orbit';
       isOpenState = false;
-      showWhisper(`已全部关闭 ${n} 个资源管理器 · 现场已留存`);
-    }
-
-    function restoreSnapshot() {
-      if (!lastSnapshot || lastSnapshot.length === 0) return;
-      windows = structuredClone(lastSnapshot);
-      lastSnapshot = null;
-      selectedWinId = null;
-      selectionMode = 'orbit';
-      orbPulse = 1.25;
-      showWhisper(`已还原 ${windows.length} 个资源管理器现场`);
+      showWhisper(`已全部关闭 ${n} 个资源管理器`);
     }
 
     function triggerSplitPair(idA, idB) {
@@ -906,8 +1090,7 @@
       if (fade <= 0.01) return;
 
       const hasOpen = windows.length > 0;
-      const hasSnap = lastSnapshot !== null;
-      if (!hasOpen && !hasSnap) return;
+      if (!hasOpen) return;
 
       const orb = getOrbPos();
       const cx = orb.x + gazeX.val;
@@ -917,20 +1100,6 @@
       const tilt = -0.44;
       const rx = 14.5 + breath + pulse * 6;
       const ry = 7.2 + breath * 0.35 + pulse * 3;
-
-      if (!hasOpen && hasSnap) {
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(tilt);
-        ctx.strokeStyle = rgba(theme.accent, (0.55 + Math.sin(time * 2.0) * 0.16) * fade);
-        ctx.lineWidth = 1.0;
-        ctx.setLineDash([2.5, 3.2]);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, rx * 0.82, ry * 0.82, 0, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-        return;
-      }
 
       const haloR = 18 + pulse * 12;
       const halo = ctx.createRadialGradient(cx, cy, 0.5, cx, cy, haloR);
@@ -998,7 +1167,7 @@
       gazeX.step(90, 12, dt);
       gazeY.step(90, 12, dt);
 
-      const hasAny = windows.length > 0 || lastSnapshot !== null;
+      const hasAny = windows.length > 0;
       if (!isOpenState && hasAny && mouseIn && distOrb < 28) {
         isOpenState = true;
       }
@@ -1043,6 +1212,7 @@
 
       hoveredWinId = null;
       hoveredAction = null;
+      hoveredStage = false;
       dragTargetWinId = null;
 
       if (expandSpring.val > 0.3 && mouseIn) {
@@ -1052,7 +1222,12 @@
             break;
           }
         }
-        if (!hoveredAction) {
+        if (!hoveredAction && !dragActive && stageHit &&
+            mouseX >= stageHit.x && mouseX <= stageHit.x + stageHit.w &&
+            mouseY >= stageHit.y && mouseY <= stageHit.y + stageHit.h) {
+          hoveredStage = true;
+        }
+        if (!hoveredAction && !hoveredStage) {
           const sortedHits = [...nodeHits].sort((a, b) => b.z - a.z);
           for (const nh of sortedHits) {
             if (mouseX >= nh.x && mouseX <= nh.x + nh.w && mouseY >= nh.y && mouseY <= nh.y + nh.h) {
@@ -1166,22 +1341,19 @@
       const curR = cam.radius * (0.28 + 0.72 * eased);
       const activeWin = getActiveWindow();
 
-      // 1. Calm cinematic depth veil
-      const veil = ctx.createRadialGradient(cam.cx, cam.cy - 40, 60, cam.cx, cam.cy - 40, Math.max(W, H) * 0.74);
-      veil.addColorStop(0.0, rgba(theme.veil, (theme.dark ? 0.88 : 0.90) * a));
-      veil.addColorStop(0.60, rgba(theme.veil, (theme.dark ? 0.76 : 0.78) * a));
-      veil.addColorStop(1.0, rgba(theme.veil, (theme.dark ? 0.36 : 0.34) * a));
-      ctx.fillStyle = veil;
-      ctx.fillRect(0, 0, W, H);
+      // Backdrop is driven cleanly by #orbBackdropLayer (Mode A / B / C) — ZERO radial banding in Canvas!
+      const savedTheme = theme;
+      const st = getStageTheme();
+      theme = st;
 
       const auxPitch = cam.pitch + 0.08;
       const auxR = curR * 0.88;
       const specAng = (time * 0.40) % (Math.PI * 2);
 
       // === PASS 1: BACK HEMISPHERE (behind central pedestal!) ===
-      draw3DRingHalf(cam, auxR, auxPitch, false, (theme.dark ? 0.10 : 0.13) * a, 0.9, 0.45, theme.tint, 0);
-      draw3DRingHalf(cam, curR * 0.94, cam.pitch, false, (theme.dark ? 0.10 : 0.13) * a, 0.8, 0.45, theme.tint, 0);
-      draw3DRingHalf(cam, curR, cam.pitch, false, (theme.dark ? 0.34 : 0.42) * a, 1.5, 0.65, theme.tint, 0.18);
+      draw3DRingHalf(cam, auxR, auxPitch, false, (st.dark ? 0.12 : 0.16) * a, 0.9, 0.45, st.tint, 0);
+      draw3DRingHalf(cam, curR * 0.94, cam.pitch, false, (st.dark ? 0.12 : 0.16) * a, 0.8, 0.45, st.tint, 0);
+      draw3DRingHalf(cam, curR, cam.pitch, false, (st.dark ? 0.36 : 0.44) * a, 1.5, 0.65, st.tint, 0.18);
       draw3DOrbitSpecular(cam, curR, cam.pitch, specAng, 0.65, 0.45 * a, false);
 
       const backNodes = windows
@@ -1196,9 +1368,9 @@
       renderCentralLevitationStage(cam, a, activeWin);
 
       // === PASS 3: FRONT HEMISPHERE (sweeping closest in front of pedestal!) ===
-      draw3DRingHalf(cam, auxR, auxPitch, true, (theme.dark ? 0.13 : 0.16) * a, 1.0, 0.5, theme.tint, 0);
-      draw3DRingHalf(cam, curR * 0.94, cam.pitch, true, (theme.dark ? 0.13 : 0.16) * a, 0.85, 0.5, theme.tint, 0);
-      draw3DRingHalf(cam, curR, cam.pitch, true, (theme.dark ? 0.48 : 0.56) * a, 1.65, 0.75, theme.tint, 0.32);
+      draw3DRingHalf(cam, auxR, auxPitch, true, (st.dark ? 0.15 : 0.20) * a, 1.0, 0.5, st.tint, 0);
+      draw3DRingHalf(cam, curR * 0.94, cam.pitch, true, (st.dark ? 0.15 : 0.20) * a, 0.85, 0.5, st.tint, 0);
+      draw3DRingHalf(cam, curR, cam.pitch, true, (st.dark ? 0.50 : 0.58) * a, 1.65, 0.75, st.tint, 0.32);
       draw3DOrbitSpecular(cam, curR, cam.pitch, specAng, 0.65, 0.62 * a, true);
 
       const frontNodes = windows
@@ -1214,7 +1386,7 @@
           const tgt = nodeHits.find(h => h.id === dragTargetWinId);
           if (tgt) {
             ctx.save();
-            ctx.strokeStyle = rgba(theme.accent, 0.78 * a);
+            ctx.strokeStyle = rgba(st.accent, 0.78 * a);
             ctx.lineWidth = 1.4;
             ctx.setLineDash([4, 5]);
             ctx.beginPath();
@@ -1228,6 +1400,7 @@
         const dv = nodeVis.get(draggingWinId);
         if (dw && dv) renderNode(dw, dv, cam, a, true, false, true);
       }
+      theme = savedTheme;
     }
 
     function renderReturnPearls() {
@@ -1292,6 +1465,7 @@
       ctx.clearRect(0, 0, W, H);
       const exp = clamp(expandSpring.val, 0, 1.15);
 
+      orbBackdropEl.style.opacity = clamp(exp, 0, 1).toFixed(3);
       drawDirectionAWave(exp);
       renderSplitPreview();
       if (exp > 0.03) renderGrand3DOrbit(exp);
@@ -1308,7 +1482,7 @@
 
       const orb = getOrbPos();
       const nearOrb = exp < 0.1 && Math.hypot(mouseX - orb.x, mouseY - orb.y) < 30;
-      canvas.style.cursor = dragActive ? 'grabbing' : ((hoveredWinId || hoveredAction || nearOrb) ? 'pointer' : 'default');
+      canvas.style.cursor = dragActive ? 'grabbing' : ((hoveredWinId || hoveredStage || hoveredAction || nearOrb) ? 'pointer' : 'default');
     }
 
     // =========================================================================
@@ -1344,7 +1518,15 @@
       }
       if (e.button === 0) {
         if (hoveredAction === 'clearAll') { clearAllWindows(); return; }
-        if (hoveredAction === 'restore') { restoreSnapshot(); return; }
+        if (hoveredStage) {
+          const w = getActiveWindow();
+          if (w) {
+            isOpenState = false;
+            orbPulse = 0.85;
+            showWhisper(`已切换 · ${w.fullPath}`);
+          }
+          return;
+        }
         if (hoveredWinId) {
           draggingWinId = hoveredWinId;
           dragStartX = e.clientX;
@@ -1395,6 +1577,9 @@
     document.querySelectorAll('.swatch').forEach(s => {
       s.addEventListener('click', () => applyBackground(s.dataset.bg));
     });
+    document.querySelectorAll('[data-mode]').forEach(b => {
+      b.addEventListener('click', () => applyBackdropMode(b.dataset.mode));
+    });
     const btnWaveA = document.getElementById('btnWaveA');
     btnWaveA.addEventListener('click', () => {
       showWaveA = !showWaveA;
@@ -1406,6 +1591,7 @@
 
     window.__setPreview = (opts) => {
       if (opts.bg) applyBackground(opts.bg);
+      if (opts.mode) applyBackdropMode(opts.mode);
       isOpenState = !!opts.open;
       for (let i = 0; i < 65; i++) step(1 / 60);
       renderFrame();
@@ -1425,7 +1611,8 @@
     document.getElementById('clockText').textContent =
       String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
 
-    applyBackground('obsidian');
+    applyBackground('paper');
+    applyBackdropMode('optical');
     requestAnimationFrame(loop);
   </script>
 </body>

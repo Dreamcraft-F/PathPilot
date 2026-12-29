@@ -7,8 +7,7 @@ namespace PathPilot.Overlay.CelestialOrb;
 public enum OrbActionKind
 {
     None,
-    ClearAll,
-    RestoreSession
+    ClearAll
 }
 
 /// <summary>
@@ -136,14 +135,17 @@ public sealed class CelestialOrbRenderer : IDisposable
     private readonly SKPath _reusablePath = new();
 
     private SKImage? _frostedBackdrop;
+    private bool _stageIsDark = true;
     private SKImage? _cachedConeImage;
     private SKColor _cachedConeTint;
+    private bool _cachedConeDark = true;
 
     private IReadOnlyList<LiveExplorerWindow> _windows = Array.Empty<LiveExplorerWindow>();
     private readonly Dictionary<string, NodeVisual> _nodeVis = new(StringComparer.Ordinal);
     private readonly List<ReturnPearl> _returnPearls = new();
     private readonly List<NodeHit> _nodeHits = new();
     private readonly List<ActionHit> _actionHits = new();
+    private SKRect? _stageHitRect;
 
     private readonly Spring _expandSpring = new(0f);
     private readonly Spring _orbitRotation = new(0f);
@@ -158,7 +160,6 @@ public sealed class CelestialOrbRenderer : IDisposable
     private bool _hasAdaptiveTint;
 
     private bool _isOpen;
-    private bool _hasSavedSession;
     private float _time;
     private float _orbPulse;
     private float _hoverWakeDwell;
@@ -175,6 +176,7 @@ public sealed class CelestialOrbRenderer : IDisposable
     private string? _lastDisplayedWinKey;
 
     private string? _hoveredWinKey;
+    private bool _hoveredStage;
     private OrbActionKind _hoveredAction;
 
     private string? _draggingWinKey;
@@ -195,10 +197,11 @@ public sealed class CelestialOrbRenderer : IDisposable
     }
 
     public bool IsOpen => _isOpen;
-    public bool HasAnyPresence => _windows.Count > 0 || _hasSavedSession;
+    public bool HasAnyPresence => _windows.Count > 0;
     public bool IsDragging => _dragActive;
     public bool WantsPointerCursor =>
         _hoveredWinKey != null ||
+        _hoveredStage ||
         _hoveredAction != OrbActionKind.None ||
         (_expandSpring.Val < 0.1f && HasAnyPresence && IsNearDormantOrb(_mouseX, _mouseY, _lastW, _lastH, OrbWakeRadiusDip));
 
@@ -233,12 +236,13 @@ public sealed class CelestialOrbRenderer : IDisposable
     }
 
     /// <summary>
-    /// 设置展开瞬时截取并光学高斯模糊后的背景图（单次预烘焙，展开态零每帧模糊开销、彻底消除穿透重影）。
+    /// 设置展开瞬时截取并自适应明暗亚克力光学虚化后的背景图（单次预烘焙，展开态零每帧模糊开销、彻底消除穿透重影与色带）。
     /// </summary>
-    public void SetFrostedBackdrop(SKImage? backdrop)
+    public void SetFrostedBackdrop(SKImage? backdrop, bool stageIsDark = true)
     {
         var old = _frostedBackdrop;
         _frostedBackdrop = backdrop;
+        _stageIsDark = stageIsDark;
         old?.Dispose();
     }
 
@@ -284,11 +288,10 @@ public sealed class CelestialOrbRenderer : IDisposable
         else if (sample.Luminance > 0.62f && _isDarkTheme) _isDarkTheme = false;
     }
 
-    public void SetLiveState(IReadOnlyList<LiveExplorerWindow> windows, bool hasSavedSession, bool pulseOnChange = false)
+    public void SetLiveState(IReadOnlyList<LiveExplorerWindow> windows, bool pulseOnChange = false)
     {
         var prevCount = _windows.Count;
         _windows = windows ?? Array.Empty<LiveExplorerWindow>();
-        _hasSavedSession = hasSavedSession;
 
         var liveKeys = new HashSet<string>(_windows.Select(w => w.Key), StringComparer.Ordinal);
         var staleKeys = _nodeVis.Keys.Where(k => !liveKeys.Contains(k)).ToList();
@@ -310,7 +313,7 @@ public sealed class CelestialOrbRenderer : IDisposable
             _dragTargetWinKey = null;
         }
 
-        if (_windows.Count == 0 && !_hasSavedSession)
+        if (_windows.Count == 0)
         {
             _isOpen = false;
         }
@@ -375,8 +378,8 @@ public sealed class CelestialOrbRenderer : IDisposable
 
     public void HandleWheel(int delta)
     {
-        if (_expandSpring.Val <= 0.25f || _windows.Count <= 1) return;
-        // ~17° (0.30 rad) 细腻连续滑行，触控板按 delta 比例推进，告别生硬切页感
+        if (_expandSpring.Val <= 0.25f || _windows.Count == 0) return;
+        // ~17° (0.30 rad) 细腻连续滑行（即便仅剩 1 个窗口也可自然把玩转环）
         var notches = Math.Clamp(-delta / 120f, -1.5f, 1.5f);
         _selectionIsHover = false;
         _selectedWinKey = null;
@@ -387,8 +390,8 @@ public sealed class CelestialOrbRenderer : IDisposable
 
     public void StepOrbitByKey(int dir)
     {
-        if (!_isOpen || _windows.Count <= 1) return;
-        var stepAng = (MathF.PI * 2f) / _windows.Count;
+        if (!_isOpen || _windows.Count == 0) return;
+        var stepAng = _windows.Count == 1 ? 0.65f : (MathF.PI * 2f) / _windows.Count;
         _selectionIsHover = false;
         _selectedWinKey = null;
         _hoveredWinKey = null;
@@ -402,9 +405,15 @@ public sealed class CelestialOrbRenderer : IDisposable
         return HasAnyPresence && IsNearDormantOrb(x, y, width, height, OrbWakeRadiusDip);
     }
 
-    public void BeginLeftButtonDown(float x, float y, out OrbActionKind actionKind, out bool shouldCloseOverlay)
+    public void BeginLeftButtonDown(
+        float x,
+        float y,
+        out OrbActionKind actionKind,
+        out LiveExplorerWindow? directActivateWindow,
+        out bool shouldCloseOverlay)
     {
         actionKind = OrbActionKind.None;
+        directActivateWindow = null;
         shouldCloseOverlay = false;
 
         if (!_isOpen && HasAnyPresence && IsNearDormantOrb(x, y, _lastW, _lastH, OrbWakeRadiusDip))
@@ -419,6 +428,19 @@ public sealed class CelestialOrbRenderer : IDisposable
         {
             actionKind = _hoveredAction;
             return;
+        }
+
+        // 左键直接点击中央浮空目录预览区 -> 立刻切换并前置当前预览的资源管理器窗口
+        if (_hoveredStage)
+        {
+            var active = GetActiveWindow();
+            if (active != null)
+            {
+                directActivateWindow = active;
+                _orbPulse = 0.85f;
+                Close();
+                return;
+            }
         }
 
         if (_hoveredWinKey != null)
@@ -609,6 +631,7 @@ public sealed class CelestialOrbRenderer : IDisposable
         }
 
         _hoveredWinKey = null;
+        _hoveredStage = false;
         _hoveredAction = OrbActionKind.None;
         _dragTargetWinKey = null;
 
@@ -623,7 +646,16 @@ public sealed class CelestialOrbRenderer : IDisposable
                 }
             }
 
-            if (_hoveredAction == OrbActionKind.None && _nodeHits.Count > 0)
+            if (_hoveredAction == OrbActionKind.None && !_dragActive && _stageHitRect.HasValue)
+            {
+                var sr = _stageHitRect.Value;
+                if (_mouseX >= sr.Left && _mouseX <= sr.Right && _mouseY >= sr.Top && _mouseY <= sr.Bottom)
+                {
+                    _hoveredStage = true;
+                }
+            }
+
+            if (_hoveredAction == OrbActionKind.None && !_hoveredStage && _nodeHits.Count > 0)
             {
                 var sorted = _nodeHits.OrderByDescending(h => h.Z);
                 foreach (var nh in sorted)
@@ -776,7 +808,7 @@ public sealed class CelestialOrbRenderer : IDisposable
         if (fade <= 0.01f) return;
 
         var hasOpen = _windows.Count > 0;
-        if (!hasOpen && !_hasSavedSession) return;
+        if (!hasOpen) return;
 
         var orb = GetOrbCenter(width, height);
         var cx = orb.X + _gazeX.Val;
@@ -786,21 +818,6 @@ public sealed class CelestialOrbRenderer : IDisposable
         const float tiltDeg = -25.2f;
         var rx = 14.5f + breath + pulse * 6f;
         var ry = 7.2f + breath * 0.35f + pulse * 3f;
-
-        if (!hasOpen && _hasSavedSession)
-        {
-            canvas.Save();
-            canvas.Translate(cx, cy);
-            canvas.RotateDegrees(tiltDeg);
-            using var dash = SKPathEffect.CreateDash(new[] { 2.5f, 3.2f }, 0f);
-            _strokePaint.Color = WithAlpha(theme.Accent, (0.55f + MathF.Sin(_time * 2.0f) * 0.16f) * fade);
-            _strokePaint.StrokeWidth = 1.0f;
-            _strokePaint.PathEffect = dash;
-            canvas.DrawOval(0f, 0f, rx * 0.82f, ry * 0.82f, _strokePaint);
-            _strokePaint.PathEffect = null;
-            canvas.Restore();
-            return;
-        }
 
         var haloR = 18f + pulse * 12f;
         using (var haloShader = SKShader.CreateRadialGradient(
@@ -1082,7 +1099,7 @@ public sealed class CelestialOrbRenderer : IDisposable
         // 2. 预烘焙羽化丁达尔体积光锥（零每帧 CPU 高斯模糊开销，平滑承托上方浮空目录）
         if (activeWin != null)
         {
-            var coneImg = GetOrBakeConeImage(theme.Beam);
+            var coneImg = GetOrBakeConeImage(theme.Beam, theme.Dark);
             if (coneImg != null)
             {
                 var coneTopY = stageY - 56f;
@@ -1098,121 +1115,124 @@ public sealed class CelestialOrbRenderer : IDisposable
         _fillPaint.Color = WithAlpha(theme.Primary, (0.82f + breath * 0.14f) * a);
         canvas.DrawCircle(cx, cy, 3.0f + breath * 0.5f, _fillPaint);
 
-        // 4. 常驻浮空目录透视（绝对稳态像素对齐，零跳动，统一 13.5px 路径 + 12px 三列单色目录/文件）
+        // 4. 常驻浮空目录透视（绝对稳态像素对齐，点击即可直接切入该资源管理器）
+        _stageHitRect = null;
         if (activeWin != null)
         {
             var pa = a * sf;
             var baseY = MathF.Round(stageY);
             var maxW = MathF.Min(520f, cam.Radius * 1.20f);
 
-            var pathY = baseY - 46f;
+            var pathY = activeWin.IsVirtualShell ? baseY - 10f : baseY - 46f;
             var parentStr = activeWin.ParentSegments.Count > 0
                 ? string.Join(" › ", activeWin.ParentSegments) + " › "
                 : string.Empty;
             var parentW = string.IsNullOrEmpty(parentStr) ? 0f : MeasureText(_fontPathParent, parentStr);
             var curW = MeasureText(_fontPathCurrent, activeWin.CurrentFolder);
-            var px = cx - (parentW + curW) * 0.5f;
+            var totalPathW = parentW + curW;
+            var px = cx - totalPathW * 0.5f;
 
             if (!string.IsNullOrEmpty(parentStr))
             {
-                _textPaint.Color = WithAlpha(theme.Secondary, 0.58f * pa);
+                _textPaint.Color = WithAlpha(theme.Secondary, (_hoveredStage ? 0.78f : 0.60f) * pa);
                 DrawTextAligned(canvas, parentStr, px, pathY, _fontPathParent, _textPaint, SKTextAlign.Left);
                 px += parentW;
             }
 
-            _textPaint.Color = WithAlpha(theme.Primary, 0.96f * pa);
+            _textPaint.Color = WithAlpha(_hoveredStage ? theme.Accent : theme.Primary, 0.96f * pa);
             DrawTextAligned(canvas, activeWin.CurrentFolder, px, pathY, _fontPathCurrent, _textPaint, SKTextAlign.Left);
 
-            var entries = activeWin.Entries;
-            const int cols = 3;
-            var colW = MathF.Min(164f, maxW / cols);
-            const float rowH = 26f;
-            var shownCount = Math.Min(9, entries.Count);
-            var remaining = activeWin.MoreCount + Math.Max(0, entries.Count - shownCount);
-            var totalSlots = shownCount + (remaining > 0 ? 1 : 0);
-
-            if (totalSlots > 0)
+            if (_hoveredStage)
             {
-                var actualCols = Math.Min(cols, totalSlots);
-                var startX = cx - (actualCols * colW) * 0.5f + 8f;
+                _strokePaint.Color = WithAlpha(theme.Accent, 0.78f * pa);
+                _strokePaint.StrokeWidth = 1.0f;
+                canvas.DrawLine(cx - totalPathW * 0.5f, pathY + 11f, cx + totalPathW * 0.5f, pathY + 11f, _strokePaint);
+            }
+
+            if (activeWin.IsVirtualShell)
+            {
+                var hitW = MathF.Max(140f, totalPathW + 40f);
+                _stageHitRect = new SKRect(cx - hitW * 0.5f, pathY - 18f, cx + hitW * 0.5f, pathY + 18f);
+            }
+            else
+            {
+                var entries = activeWin.Entries;
+                const int cols = 3;
+                var colW = MathF.Min(164f, maxW / cols);
+                const float rowH = 26f;
+                var shownCount = Math.Min(9, entries.Count);
+                var remaining = activeWin.MoreCount + Math.Max(0, entries.Count - shownCount);
+                var totalSlots = shownCount + (remaining > 0 ? 1 : 0);
+                var rows = Math.Max(1, (totalSlots + cols - 1) / cols);
+                var actualCols = Math.Min(cols, Math.Max(1, totalSlots));
                 var gridTopY = baseY - 8f;
 
-                for (var i = 0; i < shownCount; i++)
+                if (totalSlots > 0)
                 {
-                    var item = entries[i];
-                    var c = i % cols;
-                    var r = i / cols;
-                    var ix = startX + c * colW;
-                    var iy = gridTopY + r * rowH;
+                    var startX = cx - (actualCols * colW) * 0.5f + 8f;
 
-                    if (item.IsDirectory)
+                    for (var i = 0; i < shownCount; i++)
                     {
-                        DrawFolderIcon(canvas, ix, iy - 5.5f, WithAlpha(theme.Primary, 0.72f * pa));
-                        _textPaint.Color = WithAlpha(theme.Primary, 0.88f * pa);
-                    }
-                    else
-                    {
-                        DrawFileIcon(canvas, ix, iy - 5.5f, WithAlpha(theme.Secondary, 0.58f * pa));
-                        _textPaint.Color = WithAlpha(theme.Secondary, 0.74f * pa);
+                        var item = entries[i];
+                        var c = i % cols;
+                        var r = i / cols;
+                        var ix = startX + c * colW;
+                        var iy = gridTopY + r * rowH;
+
+                        if (item.IsDirectory)
+                        {
+                            DrawFolderIcon(canvas, ix, iy - 5.5f, WithAlpha(theme.Primary, 0.72f * pa));
+                            _textPaint.Color = WithAlpha(theme.Primary, 0.88f * pa);
+                        }
+                        else
+                        {
+                            DrawFileIcon(canvas, ix, iy - 5.5f, WithAlpha(theme.Secondary, 0.58f * pa));
+                            _textPaint.Color = WithAlpha(theme.Secondary, 0.74f * pa);
+                        }
+
+                        var label = TruncateText(item.Name, _fontGrid, colW - 26f);
+                        DrawTextAligned(canvas, label, ix + 16f, iy, _fontGrid, _textPaint, SKTextAlign.Left);
                     }
 
-                    var label = TruncateText(item.Name, _fontGrid, colW - 26f);
-                    DrawTextAligned(canvas, label, ix + 16f, iy, _fontGrid, _textPaint, SKTextAlign.Left);
+                    if (remaining > 0)
+                    {
+                        var c = shownCount % cols;
+                        var r = shownCount / cols;
+                        _textPaint.Color = WithAlpha(theme.Muted, 0.62f * pa);
+                        DrawTextAligned(canvas, $"+{remaining}", startX + c * colW + 4f, gridTopY + r * rowH, _fontGrid, _textPaint, SKTextAlign.Left);
+                    }
+                }
+                else if (activeWin.IsSnapshotLoaded)
+                {
+                    _textPaint.Color = WithAlpha(theme.Muted, 0.52f * pa);
+                    DrawTextAligned(canvas, "空文件夹", cx, baseY + 6f, _fontGrid, _textPaint, SKTextAlign.Center);
                 }
 
-                if (remaining > 0)
-                {
-                    var c = shownCount % cols;
-                    var r = shownCount / cols;
-                    _textPaint.Color = WithAlpha(theme.Muted, 0.62f * pa);
-                    DrawTextAligned(canvas, $"+{remaining}", startX + c * colW + 4f, gridTopY + r * rowH, _fontGrid, _textPaint, SKTextAlign.Left);
-                }
-            }
-            else if (activeWin.IsSnapshotLoaded)
-            {
-                _textPaint.Color = WithAlpha(theme.Muted, 0.52f * pa);
-                DrawTextAligned(canvas, "空文件夹", cx, baseY + 6f, _fontGrid, _textPaint, SKTextAlign.Center);
+                var hitW = MathF.Max(totalPathW + 32f, actualCols * colW + 12f);
+                var hitBottom = totalSlots > 0 ? (gridTopY + rows * rowH + 6f) : (baseY + 22f);
+                _stageHitRect = new SKRect(cx - hitW * 0.5f, pathY - 16f, cx + hitW * 0.5f, hitBottom);
             }
         }
 
-        // 5. 底部克制文字操作（位于最前星点标签下方安全距离）
+        // 5. 底部克制文字操作（纯粹全部关闭，不保留恢复现场）
         var actY = height - 42f;
-        var acts = new List<(OrbActionKind Kind, string Label, SKColor Col)>(2);
-        if (_windows.Count > 0) acts.Add((OrbActionKind.ClearAll, "全部关闭", theme.Danger));
-        if (_hasSavedSession) acts.Add((OrbActionKind.RestoreSession, "恢复上次现场", theme.Accent));
-
-        if (acts.Count > 0)
+        if (_windows.Count > 0)
         {
-            const float sep = 28f;
-            var widths = acts.Select(it => MeasureText(_fontAction, it.Label)).ToArray();
-            var tot = widths.Sum() + Math.Max(0, acts.Count - 1) * sep;
-            var ax = cx - tot * 0.5f;
+            const string label = "全部关闭";
+            var w = MeasureText(_fontAction, label);
+            var ax = cx - w * 0.5f;
+            var isH = _hoveredAction == OrbActionKind.ClearAll;
+            _textPaint.Color = WithAlpha(isH ? theme.Danger : theme.Secondary, (isH ? 0.96f : 0.54f) * a);
+            DrawTextAligned(canvas, label, ax, actY, _fontAction, _textPaint, SKTextAlign.Left);
 
-            for (var i = 0; i < acts.Count; i++)
+            if (isH)
             {
-                var it = acts[i];
-                var w = widths[i];
-                var isH = _hoveredAction == it.Kind;
-                _textPaint.Color = WithAlpha(isH ? it.Col : theme.Secondary, (isH ? 0.96f : 0.54f) * a);
-                DrawTextAligned(canvas, it.Label, ax, actY, _fontAction, _textPaint, SKTextAlign.Left);
-
-                if (isH)
-                {
-                    _strokePaint.Color = WithAlpha(it.Col, 0.82f * a);
-                    _strokePaint.StrokeWidth = 1.0f;
-                    canvas.DrawLine(ax, actY + 9f, ax + w, actY + 9f, _strokePaint);
-                }
-
-                _actionHits.Add(new ActionHit(it.Kind, ax - 8f, actY - 12f, w + 16f, 24f));
-                ax += w;
-
-                if (i < acts.Count - 1)
-                {
-                    _textPaint.Color = WithAlpha(theme.Muted, 0.34f * a);
-                    DrawTextAligned(canvas, "·", ax + 11f, actY, _fontAction, _textPaint, SKTextAlign.Left);
-                    ax += sep;
-                }
+                _strokePaint.Color = WithAlpha(theme.Danger, 0.82f * a);
+                _strokePaint.StrokeWidth = 1.0f;
+                canvas.DrawLine(ax, actY + 9f, ax + w, actY + 9f, _strokePaint);
             }
+
+            _actionHits.Add(new ActionHit(OrbActionKind.ClearAll, ax - 8f, actY - 12f, w + 16f, 24f));
         }
     }
 
@@ -1406,9 +1426,9 @@ public sealed class CelestialOrbRenderer : IDisposable
 
     private static float Hypot(float dx, float dy) => MathF.Sqrt(dx * dx + dy * dy);
 
-    private SKImage? GetOrBakeConeImage(SKColor beamColor)
+    private SKImage? GetOrBakeConeImage(SKColor beamColor, bool dark)
     {
-        if (_cachedConeImage != null && _cachedConeTint == beamColor)
+        if (_cachedConeImage != null && _cachedConeTint == beamColor && _cachedConeDark == dark)
         {
             return _cachedConeImage;
         }
@@ -1431,14 +1451,15 @@ public sealed class CelestialOrbRenderer : IDisposable
         path.LineTo(w * 0.5f + 36f, h - 18f);
         path.Close();
 
+        var peak = dark ? 0.14f : 0.068f;
         using var shader = SKShader.CreateLinearGradient(
             new SKPoint(w * 0.5f, h - 18f),
             new SKPoint(w * 0.5f, 18f),
             new[]
             {
-                WithAlpha(beamColor, 0.14f),
-                WithAlpha(beamColor, 0.07f),
-                WithAlpha(beamColor, 0.02f),
+                WithAlpha(beamColor, peak),
+                WithAlpha(beamColor, peak * 0.50f),
+                WithAlpha(beamColor, peak * 0.15f),
                 WithAlpha(beamColor, 0f)
             },
             new[] { 0f, 0.38f, 0.78f, 1f },
@@ -1454,6 +1475,7 @@ public sealed class CelestialOrbRenderer : IDisposable
         c.DrawPath(path, paint);
 
         _cachedConeTint = beamColor;
+        _cachedConeDark = dark;
         _cachedConeImage = surface.Snapshot();
         return _cachedConeImage;
     }
@@ -1471,15 +1493,18 @@ public sealed class CelestialOrbRenderer : IDisposable
     }
 
     /// <summary>
-    /// 展开态空间舞台始终保持通透曜石暗调，使 3D 发光星环、丁达尔体积光柱与目录字阶在任何底层窗口（含纯白资源管理器）上都拥有电影级对比度。
+    /// 方案 C 自适应明暗亚克力舞台配色：
+    /// - 底层为亮白窗口时，瓷白亚克力配深墨 3D 星环（与光波 A 浅底冷墨语言 100% 统一）；
+    /// - 底层为暗色/壁纸时，深曜石亚克力配月白发光 3D 星环。
     /// </summary>
     private OrbTheme ResolveStageTheme()
     {
-        if (!_hasAdaptiveTint) return DarkThemeBase;
-        return DarkThemeBase with
+        var baseT = _stageIsDark ? DarkThemeBase : LightThemeBase;
+        if (!_hasAdaptiveTint) return baseT;
+        return baseT with
         {
-            Tint = LerpColor(DarkThemeBase.Tint, _adaptiveTint, 0.22f),
-            Beam = LerpColor(DarkThemeBase.Beam, _adaptiveBeam, 0.20f)
+            Tint = LerpColor(baseT.Tint, _adaptiveTint, _stageIsDark ? 0.22f : 0.18f),
+            Beam = LerpColor(baseT.Beam, _adaptiveBeam, _stageIsDark ? 0.20f : 0.15f)
         };
     }
 

@@ -165,95 +165,126 @@ public sealed class ShellInterop : IDisposable
     }
 
     /// <summary>
-    /// 枚举当前所有在场的文件资源管理器窗口（按顶层 CabinetWClass 窗口去重，多标签页精准取当前激活标签目录）。
-    /// 严格只返回拥有真实文件系统目录路径的窗口（跳过「此电脑 / 主页 / 回收站」等虚拟视图）。
+    /// 枚举当前所有在场且可见/最小化的文件资源管理器窗口（按顶层 CabinetWClass 去重，严格过滤 Win11 隐藏预加载宿主）：
+    /// - 激活标签位于真实目录时返回真实路径（IsVirtual = false）；
+    /// - 激活标签停留在「主文件夹 / 此电脑」等虚拟壳页面时，仅返回窗口标题供模块 B 感知关闭（IsVirtual = true，绝不进入模块 A 光波）。
     /// </summary>
-    public Task<List<(IntPtr Hwnd, string Path)>> GetLiveExplorerWindowsAsync()
+    public Task<List<(IntPtr Hwnd, string PathOrTitle, bool IsVirtual)>> GetLiveExplorerWindowsAsync()
     {
         return RunOnStaAsync(() =>
         {
-            var result = new List<(IntPtr Hwnd, string Path)>();
-            if (_shellApp == null) return result;
+            var result = new List<(IntPtr Hwnd, string PathOrTitle, bool IsVirtual)>();
 
-            var orderedHwnds = new List<IntPtr>();
+            // 1. 先按 Win32 EnumWindows 精确收集当前所有「可见或已最小化」的顶层 CabinetWClass 窗口，彻底排除隐藏缓存宿主
+            var visibleHwnds = new List<IntPtr>();
+            var visibleSet = new HashSet<IntPtr>();
+            NativeMethods.EnumWindows((hwnd, _) =>
+            {
+                if (hwnd != IntPtr.Zero &&
+                    (NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd)) &&
+                    NativeMethods.GetWindowClassName(hwnd) == "CabinetWClass" &&
+                    visibleSet.Add(hwnd))
+                {
+                    visibleHwnds.Add(hwnd);
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            if (visibleHwnds.Count == 0) return result;
+
+            // 2. 通过 IShellWindows 匹配各窗口的当前激活标签页路径（Win11 多标签精准匹配）
             var activePathByHwnd = new Dictionary<IntPtr, string?>();
             var fallbackPathByHwnd = new Dictionary<IntPtr, string>();
             var activeTabByHwnd = new Dictionary<IntPtr, IntPtr>();
 
-            object? windowsObj = null;
-            try
+            foreach (var hwnd in visibleHwnds)
             {
-                windowsObj = _shellApp.Windows();
-                if (windowsObj == null) return result;
-                dynamic windows = windowsObj;
-                int count = windows.Count;
-                for (var i = 0; i < count; i++)
+                activeTabByHwnd[hwnd] = NativeMethods.FindWindowEx(hwnd, IntPtr.Zero, "ShellTabWindowClass", null);
+            }
+
+            if (_shellApp != null)
+            {
+                object? windowsObj = null;
+                try
                 {
-                    object? item = null;
-                    try
+                    windowsObj = _shellApp.Windows();
+                    if (windowsObj != null)
                     {
-                        item = windows.Item(i);
-                        if (item == null) continue;
-
-                        var hwnd = new IntPtr((long)((dynamic)item).HWND);
-                        if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) continue;
-                        if (NativeMethods.GetWindowClassName(hwnd) != "CabinetWClass") continue;
-
-                        if (!activeTabByHwnd.TryGetValue(hwnd, out var activeTabHwnd))
+                        dynamic windows = windowsObj;
+                        int count = windows.Count;
+                        for (var i = 0; i < count; i++)
                         {
-                            activeTabHwnd = NativeMethods.FindWindowEx(hwnd, IntPtr.Zero, "ShellTabWindowClass", null);
-                            activeTabByHwnd[hwnd] = activeTabHwnd;
-                            orderedHwnds.Add(hwnd);
-                        }
-
-                        var localPath = ExtractLocalPath(item);
-                        if (activeTabHwnd != IntPtr.Zero)
-                        {
-                            if (TryGetTabWindowHandle(item, out var itemTabHwnd) && itemTabHwnd == activeTabHwnd)
+                            object? item = null;
+                            try
                             {
-                                activePathByHwnd[hwnd] = localPath;
+                                item = windows.Item(i);
+                                if (item == null) continue;
+
+                                var hwnd = new IntPtr((long)((dynamic)item).HWND);
+                                if (!visibleSet.Contains(hwnd)) continue;
+
+                                var activeTabHwnd = activeTabByHwnd[hwnd];
+                                var localPath = ExtractLocalPath(item);
+                                if (activeTabHwnd != IntPtr.Zero)
+                                {
+                                    if (TryGetTabWindowHandle(item, out var itemTabHwnd) && itemTabHwnd == activeTabHwnd)
+                                    {
+                                        activePathByHwnd[hwnd] = localPath;
+                                    }
+                                    else if (!string.IsNullOrEmpty(localPath) && !fallbackPathByHwnd.ContainsKey(hwnd))
+                                    {
+                                        fallbackPathByHwnd[hwnd] = localPath;
+                                    }
+                                }
+                                else if (!string.IsNullOrEmpty(localPath) && !activePathByHwnd.ContainsKey(hwnd))
+                                {
+                                    activePathByHwnd[hwnd] = localPath;
+                                }
                             }
-                            else if (!string.IsNullOrEmpty(localPath) && !fallbackPathByHwnd.ContainsKey(hwnd))
+                            catch { }
+                            finally
                             {
-                                fallbackPathByHwnd[hwnd] = localPath;
+                                if (item != null && Marshal.IsComObject(item))
+                                {
+                                    try { Marshal.ReleaseComObject(item); } catch { }
+                                }
                             }
-                        }
-                        else if (!string.IsNullOrEmpty(localPath) && !activePathByHwnd.ContainsKey(hwnd))
-                        {
-                            activePathByHwnd[hwnd] = localPath;
-                        }
-                    }
-                    catch { }
-                    finally
-                    {
-                        if (item != null && Marshal.IsComObject(item))
-                        {
-                            try { Marshal.ReleaseComObject(item); } catch { }
                         }
                     }
                 }
-            }
-            catch { }
-            finally
-            {
-                if (windowsObj != null && Marshal.IsComObject(windowsObj))
+                catch { }
+                finally
                 {
-                    try { Marshal.ReleaseComObject(windowsObj); } catch { }
+                    if (windowsObj != null && Marshal.IsComObject(windowsObj))
+                    {
+                        try { Marshal.ReleaseComObject(windowsObj); } catch { }
+                    }
                 }
             }
 
-            foreach (var hwnd in orderedHwnds)
+            foreach (var hwnd in visibleHwnds)
             {
                 if (activePathByHwnd.TryGetValue(hwnd, out var activePath))
                 {
                     if (!string.IsNullOrEmpty(activePath))
                     {
-                        result.Add((hwnd, activePath));
+                        result.Add((hwnd, activePath, false));
+                    }
+                    else
+                    {
+                        // 当前激活标签明确是「主文件夹 / 此电脑 / 图库」等虚拟视图：仅在 B 侧展示窗口标题
+                        var title = NativeMethods.GetWindowTitle(hwnd);
+                        result.Add((hwnd, title, true));
                     }
                 }
                 else if (fallbackPathByHwnd.TryGetValue(hwnd, out var fbPath) && !string.IsNullOrEmpty(fbPath))
                 {
-                    result.Add((hwnd, fbPath));
+                    result.Add((hwnd, fbPath, false));
+                }
+                else
+                {
+                    var title = NativeMethods.GetWindowTitle(hwnd);
+                    result.Add((hwnd, title, true));
                 }
             }
 

@@ -13,7 +13,7 @@
 | 无框悬浮层宿主 | **原生 WinForms `Form` (`WS_EX_LAYERED`) + 32bpp DIBSection + `UpdateLayeredWindow`** | 零拷贝直出 DWM，休眠态原子收缩为紧凑画布（A `72 DIP` / B `72×72 DIP`），全幅 DIB 闲置 30s 自动释放 |
 | 帧节拍器 | **`HighResFramePacer` (`CreateWaitableTimerEx` + `PostMessage`)** | 亚毫秒精度锁定 `80fps`（交互）/ `30fps`（休眠），模块 B 无窗口无快照时彻底停摆 `0fps` |
 | 60/80fps 矢量渲染 | **SkiaSharp** | 直接绑定 DIBSection 内存指针渲染；托盘/卸载卡片用 WPF (`RenderMode.SoftwareOnly`) |
-| 本地存储 | **SQLite WAL + 原子 JSON** | 绿色便携存放于 `<exe目录>\data\`（`pathpilot.db` / `settings.json` / `session.json` 固定单槽 `< 2KB`） |
+| 本地存储 | **SQLite WAL + 原子 JSON** | 绿色便携存放于 `<exe目录>\data\`（`pathpilot.db` / `settings.json`） |
 | 实测资源占用 | 常驻 Private 内存 `~40.4 MB` · 休眠总 CPU `< 0.5%` · 分发包 `~5.7 MB`（4 个纯净文件） | 全量单元测试 + 独立对抗性 QA |
 
 ---
@@ -128,4 +128,4 @@ CREATE INDEX IF NOT EXISTS idx_records_active_last
 - **M2.5 · 数据健壮与全套交互手势**：✅ 已完成（存在性自愈、4 场景 Delete、中键/`Ctrl+C` 复制、拼音搜索 + 首轮独立 QA 修复）
 - **M3 · 便携绿色版、终端指令、极速自启与现代 UI 收官**：✅ 已完成（`<exe>\data\` 便携存储、光波内 `wt`/`pwsh`/`cmd!` 终端指令与 `Ctrl+A→Delete`/`clear` 清理、现代 4 行 WPF 托盘、0 延迟抢跑自启、零黑框 `Uninstall.exe` 图形卸载、单色极简分叉图标、SoftwareOnly 内存压降 -77% + 次轮独立 QA 修复）
 - **v1.0.1 · 239Hz 高刷低功耗重写**：✅ 已完成（`UpdateLayeredWindow` 零拷贝 DIB + 紧凑收缩 + `HighResFramePacer` + 单次 `BitBlt` 采样，休眠 CPU 降 83%、内存降至 ~40.4 MB）
-- **v1.1 · 模块 B「在场星环」与构造者双模块组装**：🚧 开发中（右下角 1..6 卫星休眠星核、0° 水平 3D 土星环 + 丁达尔浮空目录透视、中键秒关、拖拽 DWM 边框补偿 50/50 并排、零增长单槽现场快照恢复、托盘独立开关）
+- **v1.1 · 模块 B「在场星环」与构造者双模块组装**：🚧 开发中（右下角 1..6 卫星休眠星核、0° 水平 3D 土星环 + 自适应明暗亚克力光学虚化 + 丁达尔浮空目录透视与点击直达、仅 B 侧感知主文件夹/此电脑窗口、单窗滚轮滑行、中键秒关、拖拽 DWM 边框补偿 50/50 并排、全部关闭、托盘独立开关）
