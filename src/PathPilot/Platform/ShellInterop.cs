@@ -181,8 +181,9 @@ public sealed class ShellInterop : IDisposable
             NativeMethods.EnumWindows((hwnd, _) =>
             {
                 if (hwnd != IntPtr.Zero &&
-                    (NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd)) &&
+                    NativeMethods.IsWindowVisible(hwnd) &&
                     NativeMethods.GetWindowClassName(hwnd) == "CabinetWClass" &&
+                    !IsWindowCloaked(hwnd) &&
                     visibleSet.Add(hwnd))
                 {
                     visibleHwnds.Add(hwnd);
@@ -220,7 +221,7 @@ public sealed class ShellInterop : IDisposable
                                 item = windows.Item(i);
                                 if (item == null) continue;
 
-                                var hwnd = new IntPtr((long)((dynamic)item).HWND);
+                                var hwnd = ToHwnd((object?)((dynamic)item).HWND);
                                 if (!visibleSet.Contains(hwnd)) continue;
 
                                 var activeTabHwnd = activeTabByHwnd[hwnd];
@@ -300,11 +301,15 @@ public sealed class ShellInterop : IDisposable
             NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
         }
 
-        // 从 WS_EX_NOACTIVATE 悬浮层激活目标资源管理器时，临时挂载前台线程输入队列绕过系统闪烁锁，确保立刻置顶聚焦
+        // 从 WS_EX_NOACTIVATE 悬浮层激活目标资源管理器时，临时挂载前台线程输入队列绕过系统闪烁锁（跳过无响应窗口防卡死）
         var fg = NativeMethods.GetForegroundWindow();
         var curTid = NativeMethods.GetCurrentThreadId();
-        var fgTid = fg != IntPtr.Zero ? NativeMethods.GetWindowThreadProcessId(fg, out _) : 0u;
-        var tgtTid = NativeMethods.GetWindowThreadProcessId(hwnd, out _);
+        var fgTid = (fg != IntPtr.Zero && !NativeMethods.IsHungAppWindow(fg))
+            ? NativeMethods.GetWindowThreadProcessId(fg, out _)
+            : 0u;
+        var tgtTid = !NativeMethods.IsHungAppWindow(hwnd)
+            ? NativeMethods.GetWindowThreadProcessId(hwnd, out _)
+            : 0u;
 
         var attachedFg = false;
         var attachedTgt = false;
@@ -332,12 +337,18 @@ public sealed class ShellInterop : IDisposable
     }
 
     /// <summary>
-    /// 将两个资源管理器窗口在所在显示器的工作区内严丝合缝左右 50% / 50% 并排（含 Win11 DWM 隐形边框补偿）。
+    /// 将两个资源管理器窗口在所在显示器的工作区内严丝合缝左右 50% / 50% 并排（先恢复最小化再选显示器，含 DWM 隐形边框补偿与可靠置顶）。
     /// </summary>
     public static bool TileExplorerWindowsSideBySide(IntPtr leftHwnd, IntPtr rightHwnd)
     {
         if (leftHwnd == IntPtr.Zero || rightHwnd == IntPtr.Zero || leftHwnd == rightHwnd) return false;
         if (!NativeMethods.IsWindow(leftHwnd) || !NativeMethods.IsWindow(rightHwnd)) return false;
+
+        // 先恢复最小化/最大化窗口，避免最小化窗口坐标 (-32000,-32000) 选错显示器或读出无效边框
+        if (NativeMethods.IsIconic(leftHwnd) || NativeMethods.IsZoomed(leftHwnd))
+            NativeMethods.ShowWindow(leftHwnd, NativeMethods.SW_RESTORE);
+        if (NativeMethods.IsIconic(rightHwnd) || NativeMethods.IsZoomed(rightHwnd))
+            NativeMethods.ShowWindow(rightHwnd, NativeMethods.SW_RESTORE);
 
         var monitor = NativeMethods.MonitorFromWindow(leftHwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
         var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
@@ -370,24 +381,20 @@ public sealed class ShellInterop : IDisposable
         PositionWindowCompensated(leftHwnd, leftRect);
         PositionWindowCompensated(rightHwnd, rightRect);
 
-        NativeMethods.SetForegroundWindow(rightHwnd);
-        NativeMethods.SetForegroundWindow(leftHwnd);
+        // 通过可靠前台激活把左右两窗一并提至前景，避免被浏览器/IDE 盖在后面
+        ActivateExplorerWindow(rightHwnd);
+        ActivateExplorerWindow(leftHwnd);
         return true;
     }
 
     private static void PositionWindowCompensated(IntPtr hwnd, NativeMethods.RECT targetVisible)
     {
-        if (NativeMethods.IsIconic(hwnd) || NativeMethods.IsZoomed(hwnd))
-        {
-            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
-        }
-
         int padLeft = 0, padTop = 0, padRight = 0, padBottom = 0;
         if (NativeMethods.GetWindowRect(hwnd, out var winRect) &&
             NativeMethods.DwmGetWindowAttribute(
                 hwnd,
                 NativeMethods.DWMWA_EXTENDED_FRAME_BOUNDS,
-                out var extRect,
+                out NativeMethods.RECT extRect,
                 Marshal.SizeOf<NativeMethods.RECT>()) == 0)
         {
             // Win11 隐形阴影缩放边距通常约 7px（左/右/底），向外微扩补偿后两窗边缘可严丝合缝贴齐
@@ -421,8 +428,8 @@ public sealed class ShellInterop : IDisposable
         var targetNorm = PathRecord.Normalize(targetPath);
         return RunOnStaAsync(() =>
         {
-            var shell = _shellApp;
-            if (shell == null || string.IsNullOrEmpty(targetNorm)) return false;
+            if (_shellApp is null || string.IsNullOrEmpty(targetNorm)) return false;
+            dynamic shell = _shellApp;
             object? windowsObj = null;
             try
             {
@@ -442,7 +449,7 @@ public sealed class ShellInterop : IDisposable
 
                         if (PathRecord.Normalize(p) == targetNorm)
                         {
-                            var hwnd = new IntPtr((long)((dynamic)item).HWND);
+                            var hwnd = ToHwnd((object?)((dynamic)item).HWND);
                             if (hwnd != IntPtr.Zero)
                             {
                                 var activeTabHwnd = NativeMethods.FindWindowEx(hwnd, IntPtr.Zero, "ShellTabWindowClass", null);
@@ -454,9 +461,7 @@ public sealed class ShellInterop : IDisposable
                                     continue;
                                 }
 
-                                if (NativeMethods.IsIconic(hwnd))
-                                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
-                                NativeMethods.SetForegroundWindow(hwnd);
+                                ActivateExplorerWindow(hwnd);
                                 return true;
                             }
                         }
@@ -485,8 +490,8 @@ public sealed class ShellInterop : IDisposable
 
     private string? GetActiveExplorerTabPathInternal(IntPtr explorerHwnd)
     {
-        var shell = _shellApp;
-        if (shell == null || explorerHwnd == IntPtr.Zero) return null;
+        if (_shellApp is null || explorerHwnd == IntPtr.Zero) return null;
+        dynamic shell = _shellApp;
 
         // Windows 11 多标签资源管理器：第一个 ShellTabWindowClass 子窗口即当前激活标签页
         var activeTabHwnd = NativeMethods.FindWindowEx(explorerHwnd, IntPtr.Zero, "ShellTabWindowClass", null);
@@ -507,7 +512,7 @@ public sealed class ShellInterop : IDisposable
                     item = windows.Item(i);
                     if (item == null) continue;
 
-                    var winHwnd = new IntPtr((long)((dynamic)item).HWND);
+                    var winHwnd = ToHwnd((object?)((dynamic)item).HWND);
                     if (winHwnd != explorerHwnd) continue;
 
                     // Win11 多标签精准匹配：先比对激活标签页句柄，再提取路径。
@@ -563,9 +568,10 @@ public sealed class ShellInterop : IDisposable
         var hr = sp.QueryService(ref sid, ref iid, out var browserPtr);
         if (hr != 0 || browserPtr == IntPtr.Zero) return false;
 
+        IShellBrowser? browser = null;
         try
         {
-            var browser = (IShellBrowser)Marshal.GetObjectForIUnknown(browserPtr);
+            browser = (IShellBrowser)Marshal.GetObjectForIUnknown(browserPtr);
             return browser.GetWindow(out tabHwnd) == 0 && tabHwnd != IntPtr.Zero;
         }
         catch
@@ -574,8 +580,26 @@ public sealed class ShellInterop : IDisposable
         }
         finally
         {
+            if (browser != null && Marshal.IsComObject(browser) && !ReferenceEquals(browser, shellWindow))
+            {
+                try { Marshal.ReleaseComObject(browser); } catch { }
+            }
             Marshal.Release(browserPtr);
         }
+    }
+
+    private static IntPtr ToHwnd(object? raw)
+    {
+        if (raw is int i32) return new IntPtr(unchecked((uint)i32));
+        if (raw is long i64) return new IntPtr(i64);
+        if (raw is IntPtr ptr) return ptr;
+        return raw != null ? new IntPtr(Convert.ToInt64(raw)) : IntPtr.Zero;
+    }
+
+    private static bool IsWindowCloaked(IntPtr hwnd)
+    {
+        return NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 &&
+               cloaked != 0;
     }
 
     private static string? ExtractLocalPath(object shellWindow)

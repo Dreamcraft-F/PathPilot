@@ -167,26 +167,38 @@ public partial class App : System.Windows.Application
         {
             IsDarkTheme = NativeMethods.IsWindowsDarkMode()
         };
-        _orbWindow = new CelestialOrbWindow(_orbRenderer);
+        _orbWindow = new CelestialOrbWindow(_orbRenderer)
+        {
+            IsWakeSuppressed = () => (_overlayWindow?.IsWaveExpanded == true) || (_trayMenu?.IsVisible == true)
+        };
+        _overlayWindow.IsSuppressed = () => _orbWindow?.IsOrbOpen == true;
+
+        _orbWindow.TopLevelShellWindowEvent += (hwnd, created) =>
+            _explorerMonitor?.NotifyTopLevelWindowShellEvent(hwnd, created);
         _orbWindow.OrbOpened += OnOrbOpened;
         _orbWindow.WindowActivateRequested += OnLiveWindowActivateRequested;
         _orbWindow.WindowCloseRequested += OnLiveWindowCloseRequested;
         _orbWindow.SplitTileRequested += OnLiveSplitTileRequested;
         _orbWindow.ClearAllRequested += OnLiveClearAllRequested;
 
+        _explorerMonitor.LiveTrackingEnabled = _settings.EnableCelestialOrb;
+
         // 4. 先立刻展示已落库记录抢跑首帧，后台延迟执行路径存在性校验与首次空库导入，最大化冷启动速度
         _cachedValidRecords = _repository.GetActiveRecords(300);
         RebuildWaveFromCache(string.Empty);
 
-        // 每 30 秒后台温和巡检一次本地固定盘路径是否被移走/改名/删除
+        // 每 30 秒后台温和巡检一次本地固定盘路径是否被移走/改名/删除（模块 A 关闭时静默跳过）
         _existenceTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
         {
             Interval = TimeSpan.FromSeconds(30)
         };
-        _existenceTimer.Tick += (_, _) => TriggerBackgroundExistenceSync(force: true);
+        _existenceTimer.Tick += (_, _) =>
+        {
+            if (_settings.EnableFluidWave) TriggerBackgroundExistenceSync(force: true);
+        };
         _existenceTimer.Start();
 
-        // 5. 启动无焦点键盘过滤器（模块 A 展开盲打/复制/删除；模块 B 展开仅轻量 Esc/Delete/方向键，零全局热键）
+        // 5. 启动无焦点键盘过滤器（模块 A 展开盲打/复制/删除；模块 B 展开仅轻量 Esc/Enter/Delete/方向键，零全局热键）
         _keyboardHook = new KeyboardFilterHook(
             shouldIntercept: () => _settings.EnableFluidWave && (_orbWindow?.IsOrbOpen != true) && _renderer.IsExpanded && _renderer.IsCursorInWaveArea,
             hasActionTarget: () => _renderer.WantsPointerCursor,
@@ -202,6 +214,7 @@ public partial class App : System.Windows.Application
             isOrbOpen: () => _settings.EnableCelestialOrb && (_orbWindow?.IsOrbOpen == true),
             onOrbEscape: () => _orbWindow?.DispatchEscape(),
             onOrbDelete: () => _orbWindow?.DispatchDeleteActive(),
+            onOrbEnter: () => _orbWindow?.DispatchEnterActivate(),
             onOrbArrow: dir => _orbWindow?.DispatchArrowStep(dir));
         _keyboardHook.Start();
 
@@ -225,12 +238,18 @@ public partial class App : System.Windows.Application
         {
             await Task.Delay(900);
             _cachedAutostartStatus = _startupManager.GetStatus();
-            await RefreshLiveExplorerAsync(includeSnapshots: true, pulseOnChange: false);
-            await Dispatcher.InvokeAsync(() =>
+            if (_settings.EnableCelestialOrb)
             {
-                InitializeRecordsIfEmptyAsync();
-                TriggerBackgroundExistenceSync(force: true);
-            });
+                await RefreshLiveExplorerAsync(includeSnapshots: true, pulseOnChange: false);
+            }
+            if (_settings.EnableFluidWave)
+            {
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    InitializeRecordsIfEmptyAsync();
+                    TriggerBackgroundExistenceSync(force: true);
+                });
+            }
         });
     }
 
@@ -536,6 +555,7 @@ public partial class App : System.Windows.Application
     {
         _settings.EnableCelestialOrb = enabled;
         _settingsStore?.Save(_settings);
+        if (_explorerMonitor != null) _explorerMonitor.LiveTrackingEnabled = enabled;
         _orbWindow?.SetModuleEnabled(enabled);
         if (enabled)
         {
@@ -561,7 +581,7 @@ public partial class App : System.Windows.Application
         {
             var prevCount = _liveExplorerService.CurrentWindows.Count;
             var wins = await _liveExplorerService.RefreshAsync(includeSnapshots);
-            _explorerMonitor?.RegisterKnownExplorerHwnds(wins.Select(w => w.Hwnd));
+            _explorerMonitor?.ReplaceKnownExplorerHwnds(wins.Select(w => w.Hwnd));
             if (pulseOnChange && wins.Count != prevCount)
             {
                 await Dispatcher.InvokeAsync(() => _orbRenderer?.TriggerOrbPulse(0.85f));
@@ -597,13 +617,13 @@ public partial class App : System.Windows.Application
     private void OnLiveWindowCloseRequested(LiveExplorerWindow win)
     {
         if (_liveExplorerService == null) return;
-        _liveExplorerService.CloseWindow(win.Hwnd);
+        if (!_liveExplorerService.CloseWindow(win.Hwnd)) return;
         _orbWindow?.ShowWhisper($"已关闭 · {win.DisplayPath}");
 
         _ = Task.Run(async () =>
         {
-            await Task.Delay(240);
-            await RefreshLiveExplorerAsync(includeSnapshots: true, pulseOnChange: false);
+            await Task.Delay(260);
+            await RefreshLiveExplorerAsync(includeSnapshots: _orbWindow?.IsOrbOpen == true, pulseOnChange: false);
         });
     }
 

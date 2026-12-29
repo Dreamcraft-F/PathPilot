@@ -20,7 +20,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
 {
     private const double CompactBoxDip = 72;
     private const double DormantBackdropIntervalSec = 1.0;
-    private const double FullSurfaceIdleReleaseSec = 30.0;
+    private const double FullSurfaceIdleReleaseSec = 5.0; // 收起后 5 秒立刻归还 14MB 全屏 DIB，保持常驻内存极轻
 
     private readonly CelestialOrbRenderer _renderer;
     private readonly BackdropLuminanceSampler _backdropSampler = new();
@@ -31,6 +31,8 @@ public sealed class CelestialOrbWindow : WinForms.Form
     private readonly NativeMethods.LowLevelMouseProc _wheelHookProc;
     private HighResFramePacer? _framePacer;
     private IntPtr _wheelHookId = IntPtr.Zero;
+    private int _shellHookMessage;
+    private bool _shellHookRegistered;
 
     private double _lastSeconds;
     private double _lastBackdropSampleSeconds = -10;
@@ -39,7 +41,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
     private IntPtr _lastForegroundHwnd = IntPtr.Zero;
 
     private bool _isClickThroughApplied = true;
-    private bool _lastPointerCursor;
+    private int _cursorMode; // 0=Default, 1=Hand, 2=SizeAll
     private bool _wasIdlePresented;
     private bool _wasOpen;
     private bool _hasCapture;
@@ -62,8 +64,10 @@ public sealed class CelestialOrbWindow : WinForms.Form
 
     public bool IsOrbOpen => _renderer.IsOpen;
     public bool IsModuleEnabled => _isEnabled;
+    public Func<bool>? IsWakeSuppressed { get; set; }
 
     public event Action? OrbOpened;
+    public event Action<IntPtr, bool>? TopLevelShellWindowEvent;
     public event Action<LiveExplorerWindow>? WindowActivateRequested;
     public event Action<LiveExplorerWindow>? WindowCloseRequested;
     public event Action<LiveExplorerWindow, LiveExplorerWindow>? SplitTileRequested;
@@ -104,6 +108,13 @@ public sealed class CelestialOrbWindow : WinForms.Form
         base.OnHandleCreated(e);
         _isClickThroughApplied = true;
         RefreshGeometry();
+
+        // 注册 Win32 ShellHook 仅接收顶层窗口创建/销毁（彻底替代全局 EVENT_OBJECT_CREATE/DESTROY，0 子控件风暴）
+        _shellHookMessage = NativeMethods.RegisterWindowMessage("SHELLHOOK");
+        if (_shellHookMessage != 0)
+        {
+            _shellHookRegistered = NativeMethods.RegisterShellHookWindow(Handle);
+        }
     }
 
     protected override void OnShown(EventArgs e)
@@ -113,15 +124,24 @@ public sealed class CelestialOrbWindow : WinForms.Form
         _lastSeconds = _clock.Elapsed.TotalSeconds;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
-        SampleBackdropNow();
-        RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas);
-        _framePacer = new HighResFramePacer(Handle, activeFps: 60.0, dormantFps: 30.0);
-        UpdatePacerPowerState(nearOrb: false);
+        var startPaused = !_isEnabled || _renderer.IsCompletelyIdle;
+        _framePacer = new HighResFramePacer(Handle, activeFps: 60.0, dormantFps: 30.0, startPaused: startPaused);
+        if (!startPaused)
+        {
+            SampleBackdropNow();
+            RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas);
+            UpdatePacerPowerState(nearOrb: false);
+        }
     }
 
     protected override void OnFormClosed(WinForms.FormClosedEventArgs e)
     {
         _isClosed = true;
+        if (_shellHookRegistered && IsHandleCreated)
+        {
+            try { NativeMethods.DeregisterShellHookWindow(Handle); } catch { }
+            _shellHookRegistered = false;
+        }
         UninstallWheelHook();
         ReleaseMouseCaptureSafe();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
@@ -236,9 +256,25 @@ public sealed class CelestialOrbWindow : WinForms.Form
             return;
         }
 
+        if (_shellHookMessage != 0 && m.Msg == _shellHookMessage)
+        {
+            var code = (int)(m.WParam.ToInt64() & 0x7FFF);
+            if (code == NativeMethods.HSHELL_WINDOWCREATED && m.LParam != IntPtr.Zero)
+            {
+                TopLevelShellWindowEvent?.Invoke(m.LParam, true);
+            }
+            else if (code == NativeMethods.HSHELL_WINDOWDESTROYED && m.LParam != IntPtr.Zero)
+            {
+                TopLevelShellWindowEvent?.Invoke(m.LParam, false);
+            }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
         if (m.Msg == NativeMethods.WM_CAPTURECHANGED)
         {
             _hasCapture = false;
+            _renderer.CancelDrag();
             m.Result = IntPtr.Zero;
             return;
         }
@@ -278,6 +314,11 @@ public sealed class CelestialOrbWindow : WinForms.Form
     public void NotifyLiveStateUpdated(IReadOnlyList<LiveExplorerWindow> windows, bool pulseOnChange = false)
     {
         _renderer.SetLiveState(windows, pulseOnChange);
+        SyncOpenTransitionHooks();
+        if (_hasCapture && !_renderer.HasPendingDrag)
+        {
+            ReleaseMouseCaptureSafe();
+        }
         if (_isEnabled && !_isClosed)
         {
             _wasIdlePresented = false;
@@ -289,9 +330,24 @@ public sealed class CelestialOrbWindow : WinForms.Form
     {
         _dispatcher.BeginInvoke(() =>
         {
-            if (!_renderer.IsOpen) return;
+            if (_isClosed || !_renderer.IsOpen) return;
             _renderer.Close();
             SyncOpenTransitionHooks();
+            WakePacer();
+        });
+    }
+
+    public void DispatchEnterActivate()
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (_isClosed || !_renderer.IsOpen) return;
+            var active = _renderer.ActivateCurrentByKey();
+            SyncOpenTransitionHooks();
+            if (active != null)
+            {
+                WindowActivateRequested?.Invoke(active);
+            }
             WakePacer();
         });
     }
@@ -300,7 +356,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
     {
         _dispatcher.BeginInvoke(() =>
         {
-            if (!_renderer.IsOpen) return;
+            if (_isClosed || !_renderer.IsOpen) return;
             _renderer.StepOrbitByKey(dir);
             WakePacer();
         });
@@ -310,7 +366,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
     {
         _dispatcher.BeginInvoke(() =>
         {
-            if (!_renderer.IsOpen) return;
+            if (_isClosed || !_renderer.IsOpen) return;
             TriggerCloseTarget();
         });
     }
@@ -319,6 +375,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
     {
         _dispatcher.BeginInvoke(() =>
         {
+            if (_isClosed) return;
             _renderer.ShowWhisper(text);
             WakePacer();
         });
@@ -341,14 +398,28 @@ public sealed class CelestialOrbWindow : WinForms.Form
         _dpiX = scale;
         _dpiY = scale;
 
-        var work = SystemParameters.WorkArea;
-        _fullDipW = Math.Max(320, work.Width);
-        _fullDipH = Math.Max(240, work.Height);
-
-        _fullPhysLeft = (int)Math.Round(work.Left * _dpiX);
-        _fullPhysTop = (int)Math.Round(work.Top * _dpiY);
-        _fullPhysW = Math.Max(1, (int)Math.Round(_fullDipW * _dpiX));
-        _fullPhysH = Math.Max(1, (int)Math.Round(_fullDipH * _dpiY));
+        var hMon = NativeMethods.MonitorFromPoint(new NativeMethods.POINT { X = 0, Y = 0 }, NativeMethods.MONITOR_DEFAULTTOPRIMARY);
+        var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+        if (hMon != IntPtr.Zero && NativeMethods.GetMonitorInfo(hMon, ref mi) &&
+            mi.rcWork.Right > mi.rcWork.Left && mi.rcWork.Bottom > mi.rcWork.Top)
+        {
+            _fullPhysLeft = mi.rcWork.Left;
+            _fullPhysTop = mi.rcWork.Top;
+            _fullPhysW = Math.Max(1, mi.rcWork.Right - mi.rcWork.Left);
+            _fullPhysH = Math.Max(1, mi.rcWork.Bottom - mi.rcWork.Top);
+            _fullDipW = Math.Max(320, _fullPhysW / _dpiX);
+            _fullDipH = Math.Max(240, _fullPhysH / _dpiY);
+        }
+        else
+        {
+            var work = SystemParameters.WorkArea;
+            _fullDipW = Math.Max(320, work.Width);
+            _fullDipH = Math.Max(240, work.Height);
+            _fullPhysLeft = (int)Math.Round(work.Left * _dpiX);
+            _fullPhysTop = (int)Math.Round(work.Top * _dpiY);
+            _fullPhysW = Math.Max(1, (int)Math.Round(_fullDipW * _dpiX));
+            _fullPhysH = Math.Max(1, (int)Math.Round(_fullDipH * _dpiY));
+        }
 
         var orbCenter = CelestialOrbRenderer.GetOrbCenter((float)_fullDipW, (float)_fullDipH);
         var halfBox = CompactBoxDip * 0.5;
@@ -400,20 +471,26 @@ public sealed class CelestialOrbWindow : WinForms.Form
         var pointerInside = false;
         float localX = -999f, localY = -999f;
 
+        var anyMouseBtn =
+            (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0 ||
+            (NativeMethods.GetAsyncKeyState(NativeMethods.VK_RBUTTON) & 0x8000) != 0;
+        var sysDrag = anyMouseBtn && NativeMethods.IsSystemDragInProgress();
+        var wakeSuppressed = IsWakeSuppressed?.Invoke() == true;
+
         if (NativeMethods.GetCursorPos(out var pt) && _fullDipW > 1 && _fullDipH > 1)
         {
             localX = (float)((pt.X - _fullPhysLeft) / _dpiX);
             localY = (float)((pt.Y - _fullPhysTop) / _dpiY);
             pointerInside = localX >= -2f && localX <= _fullDipW + 2f && localY >= -2f && localY <= _fullDipH + 2f;
 
-            nearOrb = pointerInside && _renderer.IsNearDormantOrb(
+            nearOrb = pointerInside && !anyMouseBtn && !wakeSuppressed && _renderer.IsNearDormantOrb(
                 localX,
                 localY,
                 (float)_fullDipW,
                 (float)_fullDipH,
                 CelestialOrbRenderer.OrbPrewarmRadiusDip);
 
-            _renderer.UpdatePointer(localX, localY, pointerInside);
+            _renderer.UpdatePointer(localX, localY, pointerInside, anyMouseBtn, sysDrag, wakeSuppressed);
         }
 
         if (!_renderer.IsOpen && _renderer.HasAnyPresence)
@@ -449,13 +526,16 @@ public sealed class CelestialOrbWindow : WinForms.Form
             localX, localY, (float)_fullDipW, (float)_fullDipH);
         SetClickThrough(!pointerInteractive && !_renderer.IsDragging && !_renderer.IsOpen);
 
-        var wantsHand = _renderer.WantsPointerCursor;
-        if (wantsHand != _lastPointerCursor)
+        var nextCursorMode = _renderer.IsDragging ? 2 : (_renderer.WantsPointerCursor ? 1 : 0);
+        if (nextCursorMode != _cursorMode)
         {
-            _lastPointerCursor = wantsHand;
-            Cursor = _renderer.IsDragging
-                ? WinForms.Cursors.SizeAll
-                : (wantsHand ? WinForms.Cursors.Hand : WinForms.Cursors.Default);
+            _cursorMode = nextCursorMode;
+            Cursor = nextCursorMode switch
+            {
+                2 => WinForms.Cursors.SizeAll,
+                1 => WinForms.Cursors.Hand,
+                _ => WinForms.Cursors.Default
+            };
         }
 
         var useFullSurface = _renderer.NeedsFullCanvas;
@@ -495,6 +575,15 @@ public sealed class CelestialOrbWindow : WinForms.Form
         if (!_wasOpen)
         {
             _wasOpen = true;
+            if (IsHandleCreated)
+            {
+                // 确保展开态星环始终位于 TopMost 最顶层（即便先关闭再重开模块 A 也不被盖住）
+                NativeMethods.SetWindowPos(
+                    Handle,
+                    NativeMethods.HWND_TOPMOST,
+                    0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            }
             CaptureFrostedBackdropOnce();
             InstallWheelHook();
             OrbOpened?.Invoke();
@@ -674,12 +763,10 @@ public sealed class CelestialOrbWindow : WinForms.Form
         if (_wheelHookId != IntPtr.Zero || _isClosed) return;
         try
         {
-            using var curProcess = Process.GetCurrentProcess();
-            using var curModule = curProcess.MainModule;
             _wheelHookId = NativeMethods.SetWindowsHookEx(
                 NativeMethods.WH_MOUSE_LL,
                 _wheelHookProc,
-                NativeMethods.GetModuleHandle(curModule?.ModuleName),
+                NativeMethods.GetModuleHandle(null),
                 0);
         }
         catch

@@ -169,6 +169,9 @@ public sealed class CelestialOrbRenderer : IDisposable
     private float _lastMoveX = -999f;
     private float _lastMoveY = -999f;
     private bool _mouseIn;
+    private bool _mouseButtonDown;
+    private bool _systemDragActive;
+    private bool _wakeSuppressed;
     private bool _mouseMovedSinceWheel;
 
     private bool _selectionIsHover;
@@ -199,6 +202,7 @@ public sealed class CelestialOrbRenderer : IDisposable
     public bool IsOpen => _isOpen;
     public bool HasAnyPresence => _windows.Count > 0;
     public bool IsDragging => _dragActive;
+    public bool HasPendingDrag => _draggingWinKey != null;
     public bool WantsPointerCursor =>
         _hoveredWinKey != null ||
         _hoveredStage ||
@@ -212,7 +216,9 @@ public sealed class CelestialOrbRenderer : IDisposable
         _whisperAlpha > 0.01f;
 
     public bool HasActiveAnimation =>
-        NeedsFullCanvas ||
+        _isOpen ||
+        _expandSpring.Val > 0.015f ||
+        _returnPearls.Count > 0 ||
         _orbPulse > 0.01f ||
         MathF.Abs(_expandSpring.Vel) > 0.005f ||
         MathF.Abs(_orbitRotation.Vel) > 0.005f;
@@ -255,7 +261,7 @@ public sealed class CelestialOrbRenderer : IDisposable
 
     private static SKTypeface CreateUiTypeface(SKFontStyleWeight weight)
     {
-        var style = new SKFontStyle((int)weight, (int)SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+        using var style = new SKFontStyle((int)weight, (int)SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
         string[] candidates = { "Microsoft YaHei UI", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei" };
         foreach (var name in candidates)
         {
@@ -341,6 +347,23 @@ public sealed class CelestialOrbRenderer : IDisposable
         _dragTargetWinKey = null;
     }
 
+    public void CancelDrag()
+    {
+        _draggingWinKey = null;
+        _dragActive = false;
+        _dragTargetWinKey = null;
+    }
+
+    public LiveExplorerWindow? ActivateCurrentByKey()
+    {
+        if (!_isOpen || _windows.Count == 0) return null;
+        var active = GetActiveWindow();
+        if (active == null) return null;
+        _orbPulse = 0.85f;
+        Close();
+        return active;
+    }
+
     public void TriggerOrbPulse(float strength = 1.1f)
     {
         _orbPulse = MathF.Max(_orbPulse, strength);
@@ -349,14 +372,17 @@ public sealed class CelestialOrbRenderer : IDisposable
     public void ShowWhisper(string text)
     {
         _whisperText = text;
-        _whisperAlpha = 2.2f;
+        _whisperAlpha = 1.45f;
     }
 
-    public void UpdatePointer(float x, float y, bool inside)
+    public void UpdatePointer(float x, float y, bool inside, bool mouseButtonDown = false, bool systemDragActive = false, bool wakeSuppressed = false)
     {
         _mouseX = x;
         _mouseY = y;
         _mouseIn = inside;
+        _mouseButtonDown = mouseButtonDown;
+        _systemDragActive = systemDragActive;
+        _wakeSuppressed = wakeSuppressed;
 
         if (inside)
         {
@@ -423,6 +449,9 @@ public sealed class CelestialOrbRenderer : IDisposable
         }
 
         if (!_isOpen) return;
+
+        // 实时刷新命中检测，杜绝 16ms 帧内快速移动点击误用上一帧过期命中态
+        UpdateHitTest();
 
         if (_hoveredAction != OrbActionKind.None)
         {
@@ -494,6 +523,8 @@ public sealed class CelestialOrbRenderer : IDisposable
         originX = _lastW * 0.5f;
         originY = _lastH * 0.5f;
         if (!_isOpen || _windows.Count == 0) return null;
+
+        UpdateHitTest();
 
         LiveExplorerWindow? target = null;
         if (_hoveredWinKey != null)
@@ -568,7 +599,8 @@ public sealed class CelestialOrbRenderer : IDisposable
         _gazeX.Step(90f, 12f, dt);
         _gazeY.Step(90f, 12f, dt);
 
-        if (!_isOpen && HasAnyPresence && _mouseIn && distOrb < OrbWakeRadiusDip)
+        // 拖拽窗口、拉滚动条、系统拖放文件、或模块 A/托盘已展开期间禁止悬停误唤醒星环
+        if (!_isOpen && HasAnyPresence && _mouseIn && !_mouseButtonDown && !_systemDragActive && !_wakeSuppressed && distOrb < OrbWakeRadiusDip)
         {
             _hoverWakeDwell += dt;
             if (_hoverWakeDwell >= HoverWakeDwellSec)
@@ -630,56 +662,7 @@ public sealed class CelestialOrbRenderer : IDisposable
             vis.Hover = Lerp(vis.Hover, isH ? 1f : 0f, kh);
         }
 
-        _hoveredWinKey = null;
-        _hoveredStage = false;
-        _hoveredAction = OrbActionKind.None;
-        _dragTargetWinKey = null;
-
-        if (_expandSpring.Val > 0.3f && _mouseIn)
-        {
-            foreach (var ah in _actionHits)
-            {
-                if (_mouseX >= ah.X && _mouseX <= ah.X + ah.W && _mouseY >= ah.Y && _mouseY <= ah.Y + ah.H)
-                {
-                    _hoveredAction = ah.Kind;
-                    break;
-                }
-            }
-
-            if (_hoveredAction == OrbActionKind.None && !_dragActive && _stageHitRect.HasValue)
-            {
-                var sr = _stageHitRect.Value;
-                if (_mouseX >= sr.Left && _mouseX <= sr.Right && _mouseY >= sr.Top && _mouseY <= sr.Bottom)
-                {
-                    _hoveredStage = true;
-                }
-            }
-
-            if (_hoveredAction == OrbActionKind.None && !_hoveredStage && _nodeHits.Count > 0)
-            {
-                var sorted = _nodeHits.OrderByDescending(h => h.Z);
-                foreach (var nh in sorted)
-                {
-                    if (_mouseX >= nh.X && _mouseX <= nh.X + nh.W && _mouseY >= nh.Y && _mouseY <= nh.Y + nh.H)
-                    {
-                        if (_dragActive && nh.Key != _draggingWinKey)
-                        {
-                            _dragTargetWinKey = nh.Key;
-                        }
-                        else if (!_dragActive)
-                        {
-                            _hoveredWinKey = nh.Key;
-                            if (_mouseMovedSinceWheel)
-                            {
-                                _selectionIsHover = true;
-                                _selectedWinKey = nh.Key;
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-        }
+        UpdateHitTest();
 
         var curActive = GetActiveWindow();
         var curActiveKey = curActive?.Key;
@@ -706,7 +689,66 @@ public sealed class CelestialOrbRenderer : IDisposable
 
         if (_whisperAlpha > 0f)
         {
-            _whisperAlpha = MathF.Max(0f, _whisperAlpha - dt * 0.65f);
+            _whisperAlpha = MathF.Max(0f, _whisperAlpha - dt * 0.72f);
+        }
+    }
+
+    private void UpdateHitTest()
+    {
+        _hoveredWinKey = null;
+        _hoveredStage = false;
+        _hoveredAction = OrbActionKind.None;
+        _dragTargetWinKey = null;
+
+        if (_expandSpring.Val <= 0.3f || !_mouseIn) return;
+
+        foreach (var ah in _actionHits)
+        {
+            if (_mouseX >= ah.X && _mouseX <= ah.X + ah.W && _mouseY >= ah.Y && _mouseY <= ah.Y + ah.H)
+            {
+                _hoveredAction = ah.Kind;
+                return;
+            }
+        }
+
+        if (!_dragActive && _stageHitRect.HasValue)
+        {
+            var sr = _stageHitRect.Value;
+            if (_mouseX >= sr.Left && _mouseX <= sr.Right && _mouseY >= sr.Top && _mouseY <= sr.Bottom)
+            {
+                _hoveredStage = true;
+                return;
+            }
+        }
+
+        if (_nodeHits.Count == 0) return;
+
+        NodeHit? bestHit = null;
+        var bestZ = float.NegativeInfinity;
+        foreach (var nh in _nodeHits)
+        {
+            if (_mouseX >= nh.X && _mouseX <= nh.X + nh.W && _mouseY >= nh.Y && _mouseY <= nh.Y + nh.H && nh.Z >= bestZ)
+            {
+                bestZ = nh.Z;
+                bestHit = nh;
+            }
+        }
+
+        if (bestHit != null)
+        {
+            if (_dragActive && bestHit.Key != _draggingWinKey)
+            {
+                _dragTargetWinKey = bestHit.Key;
+            }
+            else if (!_dragActive)
+            {
+                _hoveredWinKey = bestHit.Key;
+                if (_mouseMovedSinceWheel)
+                {
+                    _selectionIsHover = true;
+                    _selectedWinKey = bestHit.Key;
+                }
+            }
         }
     }
 
@@ -1202,7 +1244,7 @@ public sealed class CelestialOrbRenderer : IDisposable
                         DrawTextAligned(canvas, $"+{remaining}", startX + c * colW + 4f, gridTopY + r * rowH, _fontGrid, _textPaint, SKTextAlign.Left);
                     }
                 }
-                else if (activeWin.IsSnapshotLoaded)
+                else if (activeWin.IsSnapshotLoaded && !activeWin.IsSkippedNonLocal)
                 {
                     _textPaint.Color = WithAlpha(theme.Muted, 0.52f * pa);
                     DrawTextAligned(canvas, "空文件夹", cx, baseY + 6f, _fontGrid, _textPaint, SKTextAlign.Center);
@@ -1552,7 +1594,7 @@ public sealed class CelestialOrbRenderer : IDisposable
         _fontAction.Dispose();
         _fontNodeNormal.Dispose();
         _fontNodeFocused.Dispose();
-        _tfRegular.Dispose();
-        _tfMedium.Dispose();
+        if (!ReferenceEquals(_tfRegular, SKTypeface.Default)) _tfRegular.Dispose();
+        if (!ReferenceEquals(_tfMedium, SKTypeface.Default)) _tfMedium.Dispose();
     }
 }

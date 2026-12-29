@@ -163,9 +163,28 @@ public sealed class LiveExplorerAndSessionTests
         for (var i = 0; i < 30; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
         Assert.True(renderer.HasActiveAnimation || renderer.IsOpen);
 
-        // 悬停并左键点击中央浮空目录预览区 -> 直接返回待激活窗口并收起星环
+        // 按下鼠标左键拖动经过右下角时严禁误唤醒星环
+        renderer.Close();
+        for (var i = 0; i < 45; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        var orbCenter = CelestialOrbRenderer.GetOrbCenter(1440f, 900f);
+        renderer.UpdatePointer(orbCenter.X, orbCenter.Y, inside: true, mouseButtonDown: true, systemDragActive: false, wakeSuppressed: false);
+        for (var i = 0; i < 20; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        Assert.False(renderer.IsOpen);
+
+        // 正常重新展开并验证 Enter 直接激活当前目录
+        renderer.Open();
+        for (var i = 0; i < 45; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        renderer.Render(surface.Canvas, 1440f, 900f);
+        var enterWin = renderer.ActivateCurrentByKey();
+        Assert.NotNull(enterWin);
+        Assert.Equal(single[0].Hwnd, enterWin!.Hwnd);
+        Assert.False(renderer.IsOpen);
+
+        // 重新展开测试悬停并左键点击中央浮空目录预览区 -> 直接返回待激活窗口并收起星环
+        renderer.Open();
+        for (var i = 0; i < 45; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        renderer.Render(surface.Canvas, 1440f, 900f);
         renderer.UpdatePointer(720f, 320f, true);
-        renderer.Step(1f / 60f, 1440f, 900f, out _);
         renderer.BeginLeftButtonDown(720f, 320f, out var act, out var directWin, out var shouldClose);
         Assert.Equal(OrbActionKind.None, act);
         Assert.False(shouldClose);

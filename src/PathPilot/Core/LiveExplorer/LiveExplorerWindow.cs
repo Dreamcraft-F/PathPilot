@@ -19,6 +19,7 @@ public sealed class LiveExplorerWindow
     public IReadOnlyList<LiveExplorerEntry> Entries { get; set; } = Array.Empty<LiveExplorerEntry>();
     public int MoreCount { get; set; }
     public bool IsSnapshotLoaded { get; set; }
+    public bool IsSkippedNonLocal { get; set; }
     public bool IsVirtualShell { get; init; }
 
     public string Key => Hwnd != IntPtr.Zero ? Hwnd.ToInt64().ToString() : NormPath;

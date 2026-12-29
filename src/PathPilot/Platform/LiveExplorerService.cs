@@ -5,8 +5,8 @@ namespace PathPilot.Platform;
 /// <summary>
 /// 模块 B「在场资源管理器」协调服务（极简纯粹、无冗余历史快照）：
 /// - 维护当前可见在场资源管理器稳定排序列表（含真实目录与仅 B 侧可见的「主文件夹/此电脑」窗口）；
-/// - 后台异步加载只读目录快照（零阻塞 UI/渲染线程）；
-/// - 提供激活切窗、单窗秒关、左右 50/50 并排与一键全部关闭能力。
+/// - 合并并发刷新时保留 includeDirectorySnapshots=true 脏标记（绝不丢弃展开态目录快照加载）；
+/// - 乐观过滤正在关闭的窗口句柄，杜绝快速连按中键/Delete 重复触发同一窗口。
 /// </summary>
 public sealed class LiveExplorerService
 {
@@ -14,10 +14,12 @@ public sealed class LiveExplorerService
     private readonly DirectorySnapshotReader _snapshotReader;
     private readonly object _orderLock = new();
     private readonly List<IntPtr> _stableOrder = new();
+    private readonly HashSet<IntPtr> _closingHwnds = new();
 
     private IReadOnlyList<LiveExplorerWindow> _currentWindows = Array.Empty<LiveExplorerWindow>();
     private int _refreshRunning;
     private int _refreshPending;
+    private int _pendingIncludeSnapshots;
 
     public IReadOnlyList<LiveExplorerWindow> CurrentWindows => _currentWindows;
 
@@ -33,6 +35,10 @@ public sealed class LiveExplorerService
     {
         if (Interlocked.Exchange(ref _refreshRunning, 1) == 1)
         {
+            if (includeDirectorySnapshots)
+            {
+                Interlocked.Exchange(ref _pendingIncludeSnapshots, 1);
+            }
             Interlocked.Exchange(ref _refreshPending, 1);
             return _currentWindows;
         }
@@ -52,6 +58,7 @@ public sealed class LiveExplorerService
             List<IntPtr> orderedHwnds;
             lock (_orderLock)
             {
+                _closingHwnds.RemoveWhere(h => !byHwnd.ContainsKey(h));
                 _stableOrder.RemoveAll(h => !byHwnd.ContainsKey(h));
                 foreach (var item in rawList)
                 {
@@ -84,6 +91,7 @@ public sealed class LiveExplorerService
                         var snap = _snapshotReader.ReadSnapshot(win.DisplayPath);
                         win.Entries = snap.Entries;
                         win.MoreCount = snap.MoreCount;
+                        win.IsSkippedNonLocal = snap.SkippedNonLocal;
                         win.IsSnapshotLoaded = true;
                     }
                 });
@@ -96,16 +104,30 @@ public sealed class LiveExplorerService
         finally
         {
             Interlocked.Exchange(ref _refreshRunning, 0);
+            var needSnaps = Interlocked.Exchange(ref _pendingIncludeSnapshots, 0) == 1 || includeDirectorySnapshots;
             if (Interlocked.Exchange(ref _refreshPending, 0) == 1)
             {
-                _ = RefreshAsync(includeDirectorySnapshots);
+                _ = RefreshAsync(needSnaps);
             }
         }
     }
 
     public bool ActivateWindow(IntPtr hwnd) => ShellInterop.ActivateExplorerWindow(hwnd);
 
-    public bool CloseWindow(IntPtr hwnd) => ShellInterop.CloseExplorerWindow(hwnd);
+    public bool CloseWindow(IntPtr hwnd)
+    {
+        lock (_orderLock)
+        {
+            if (!_closingHwnds.Add(hwnd)) return false;
+        }
+
+        // 乐观从当前列表摘除，避免快速双击中键命中同一待关闭窗口
+        var remaining = _currentWindows.Where(w => w.Hwnd != hwnd).ToList();
+        _currentWindows = remaining;
+        LiveStateUpdated?.Invoke(remaining);
+
+        return ShellInterop.CloseExplorerWindow(hwnd);
+    }
 
     public bool TileSideBySide(IntPtr leftHwnd, IntPtr rightHwnd)
     {
@@ -120,8 +142,12 @@ public sealed class LiveExplorerService
         var closed = 0;
         foreach (var w in snapshot)
         {
+            lock (_orderLock) { _closingHwnds.Add(w.Hwnd); }
             if (ShellInterop.CloseExplorerWindow(w.Hwnd)) closed++;
         }
+
+        _currentWindows = Array.Empty<LiveExplorerWindow>();
+        LiveStateUpdated?.Invoke(_currentWindows);
         return closed;
     }
 }

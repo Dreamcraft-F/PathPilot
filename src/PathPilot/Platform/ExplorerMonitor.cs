@@ -3,10 +3,10 @@ using System.Windows.Threading;
 namespace PathPilot.Platform;
 
 /// <summary>
-/// 纯事件驱动的 Windows 11 资源管理器监控器（零轮询、0% 空闲 CPU）：
-/// - 在 UI 线程安装 SetWinEventHook（监听前台切换与对象名称/焦点变化）；
-/// - 严格只认 CabinetWClass 窗口类名，彻底屏蔽桌面与任务栏误触发；
-/// - 120ms 防抖后交由 ShellInterop 专用 STA 线程精准读取 Win11 当前激活标签页路径。
+/// 纯事件驱动的 Windows 11 资源管理器监控器（零轮询、零 WinEvent 风暴、0% 空闲 CPU）：
+/// - 仅挂接 FOREGROUND / FOCUS / NAMECHANGE（NAMECHANGE 严格过滤 OBJID_WINDOW 窗口级事件，绝不订阅全局 CREATE/DESTROY 避免 Chrome/IDE DOM 风暴）；
+/// - 顶层资源管理器创建/销毁由 CelestialOrbWindow 通过 RegisterShellHookWindow(HSHELL_WINDOWCREATED/DESTROYED) 接收；
+/// - 严格只认 CabinetWClass 窗口类名，彻底屏蔽桌面与任务栏误触发。
 /// </summary>
 public sealed class ExplorerMonitor : IDisposable
 {
@@ -20,20 +20,12 @@ public sealed class ExplorerMonitor : IDisposable
     private IntPtr _hookForeground = IntPtr.Zero;
     private IntPtr _hookNameChange = IntPtr.Zero;
     private IntPtr _hookFocus = IntPtr.Zero;
-    private IntPtr _hookCreate = IntPtr.Zero;
-    private IntPtr _hookDestroy = IntPtr.Zero;
     private IntPtr _pendingExplorerHwnd = IntPtr.Zero;
     private bool _isRunning;
     private bool _isPaused;
+    private bool _liveTrackingEnabled = true;
 
-    /// <summary>
-    /// 资源管理器位置发生变化（path 为 null 表示离开了资源管理器窗口）。
-    /// </summary>
     public event Action<string?, IntPtr>? ExplorerLocationChanged;
-
-    /// <summary>
-    /// 在场资源管理器窗口集合可能发生变化（新开/关闭/导航切换），供模块 B 事件驱动刷新（零空轮询）。
-    /// </summary>
     public event Action? LiveWindowsChanged;
 
     public ExplorerMonitor(ShellInterop shell, Dispatcher dispatcher)
@@ -55,14 +47,6 @@ public sealed class ExplorerMonitor : IDisposable
         _liveRefreshTimer.Tick += OnLiveRefreshTick;
     }
 
-    public void RegisterKnownExplorerHwnds(IEnumerable<IntPtr> hwnds)
-    {
-        foreach (var h in hwnds)
-        {
-            if (h != IntPtr.Zero) _knownExplorerHwnds.Add(h);
-        }
-    }
-
     public bool IsPaused
     {
         get => _isPaused;
@@ -78,6 +62,45 @@ public sealed class ExplorerMonitor : IDisposable
             {
                 CheckCurrentForeground();
             }
+        }
+    }
+
+    public bool LiveTrackingEnabled
+    {
+        get => _liveTrackingEnabled;
+        set
+        {
+            _liveTrackingEnabled = value;
+            if (!value) _liveRefreshTimer.Stop();
+        }
+    }
+
+    public void ReplaceKnownExplorerHwnds(IEnumerable<IntPtr> hwnds)
+    {
+        _knownExplorerHwnds.Clear();
+        foreach (var h in hwnds)
+        {
+            if (h != IntPtr.Zero) _knownExplorerHwnds.Add(h);
+        }
+    }
+
+    /// <summary>
+    /// 由 RegisterShellHookWindow 收到的顶层窗口创建/销毁事件驱动（零子控件/UIA 风暴）。
+    /// </summary>
+    public void NotifyTopLevelWindowShellEvent(IntPtr hwnd, bool isCreated)
+    {
+        if (!_liveTrackingEnabled || hwnd == IntPtr.Zero) return;
+        if (isCreated)
+        {
+            if (NativeMethods.GetWindowClassName(hwnd) == "CabinetWClass")
+            {
+                _knownExplorerHwnds.Add(hwnd);
+                ScheduleLiveRefresh();
+            }
+        }
+        else if (_knownExplorerHwnds.Remove(hwnd))
+        {
+            ScheduleLiveRefresh();
         }
     }
 
@@ -102,16 +125,6 @@ public sealed class ExplorerMonitor : IDisposable
             NativeMethods.EVENT_OBJECT_FOCUS,
             IntPtr.Zero, _winEventDelegate, 0, 0, flags);
 
-        _hookCreate = NativeMethods.SetWinEventHook(
-            NativeMethods.EVENT_OBJECT_CREATE,
-            NativeMethods.EVENT_OBJECT_CREATE,
-            IntPtr.Zero, _winEventDelegate, 0, 0, flags);
-
-        _hookDestroy = NativeMethods.SetWinEventHook(
-            NativeMethods.EVENT_OBJECT_DESTROY,
-            NativeMethods.EVENT_OBJECT_DESTROY,
-            IntPtr.Zero, _winEventDelegate, 0, 0, flags);
-
         CheckCurrentForeground();
     }
 
@@ -126,40 +139,16 @@ public sealed class ExplorerMonitor : IDisposable
     {
         if (hwnd == IntPtr.Zero) return;
 
-        // 顶层窗口创建/销毁：严格过滤仅 CabinetWClass（或已知资源管理器句柄），零干扰其他应用弹窗
-        if (eventType == NativeMethods.EVENT_OBJECT_CREATE)
-        {
-            if (idObject == NativeMethods.OBJID_WINDOW && idChild == 0 &&
-                NativeMethods.GetWindowClassName(hwnd) == "CabinetWClass")
-            {
-                _knownExplorerHwnds.Add(hwnd);
-                ScheduleLiveRefresh();
-            }
-            return;
-        }
-
-        if (eventType == NativeMethods.EVENT_OBJECT_DESTROY)
-        {
-            if (idObject == NativeMethods.OBJID_WINDOW && idChild == 0 &&
-                _knownExplorerHwnds.Remove(hwnd))
-            {
-                ScheduleLiveRefresh();
-            }
-            return;
-        }
-
-        if (_isPaused) return;
-
         if (eventType == NativeMethods.EVENT_SYSTEM_FOREGROUND)
         {
             var cls = NativeMethods.GetWindowClassName(hwnd);
             if (cls == "CabinetWClass")
             {
                 _knownExplorerHwnds.Add(hwnd);
-                ScheduleResolve(hwnd);
-                ScheduleLiveRefresh();
+                if (!_isPaused) ScheduleResolve(hwnd);
+                if (_liveTrackingEnabled) ScheduleLiveRefresh();
             }
-            else
+            else if (!_isPaused)
             {
                 _debounceTimer.Stop();
                 _pendingExplorerHwnd = IntPtr.Zero;
@@ -168,7 +157,13 @@ public sealed class ExplorerMonitor : IDisposable
             return;
         }
 
-        // NAMECHANGE / FOCUS：仅当事件属于当前前台 CabinetWClass 资源管理器时才触发解析
+        // NAMECHANGE 严格过滤顶层窗口自身标题变化（导航/切标签），彻底杜绝列表项/状态栏微变动触发刷新风暴
+        if (eventType == NativeMethods.EVENT_OBJECT_NAMECHANGE &&
+            (idObject != NativeMethods.OBJID_WINDOW || idChild != 0))
+        {
+            return;
+        }
+
         var fg = NativeMethods.GetForegroundWindow();
         if (fg == IntPtr.Zero) return;
 
@@ -178,8 +173,8 @@ public sealed class ExplorerMonitor : IDisposable
         if (NativeMethods.GetWindowClassName(fg) == "CabinetWClass")
         {
             _knownExplorerHwnds.Add(fg);
-            ScheduleResolve(fg);
-            if (eventType == NativeMethods.EVENT_OBJECT_NAMECHANGE)
+            if (!_isPaused) ScheduleResolve(fg);
+            if (eventType == NativeMethods.EVENT_OBJECT_NAMECHANGE && _liveTrackingEnabled)
             {
                 ScheduleLiveRefresh();
             }
@@ -195,7 +190,7 @@ public sealed class ExplorerMonitor : IDisposable
     private void OnLiveRefreshTick(object? sender, EventArgs e)
     {
         _liveRefreshTimer.Stop();
-        LiveWindowsChanged?.Invoke();
+        if (_liveTrackingEnabled) LiveWindowsChanged?.Invoke();
     }
 
     private void CheckCurrentForeground()
@@ -221,13 +216,11 @@ public sealed class ExplorerMonitor : IDisposable
         if (_isPaused || _pendingExplorerHwnd == IntPtr.Zero) return;
 
         var targetHwnd = _pendingExplorerHwnd;
-        // 二次确认仍为前台资源管理器
         if (NativeMethods.GetForegroundWindow() != targetHwnd) return;
 
         var path = await _shell.GetActiveExplorerTabPathAsync(targetHwnd);
         if (_isPaused) return;
 
-        // 即便切到「此电脑 / 主页 / 回收站」（path 为 null），也要通知 DwellTracker 结算旧目录并取消挂起防抖
         ExplorerLocationChanged?.Invoke(string.IsNullOrWhiteSpace(path) ? null : path, targetHwnd);
     }
 
@@ -239,7 +232,5 @@ public sealed class ExplorerMonitor : IDisposable
         if (_hookForeground != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_hookForeground); _hookForeground = IntPtr.Zero; }
         if (_hookNameChange != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_hookNameChange); _hookNameChange = IntPtr.Zero; }
         if (_hookFocus != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_hookFocus); _hookFocus = IntPtr.Zero; }
-        if (_hookCreate != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_hookCreate); _hookCreate = IntPtr.Zero; }
-        if (_hookDestroy != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_hookDestroy); _hookDestroy = IntPtr.Zero; }
     }
 }

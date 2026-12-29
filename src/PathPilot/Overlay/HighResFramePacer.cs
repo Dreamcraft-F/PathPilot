@@ -25,9 +25,10 @@ internal sealed class HighResFramePacer : IDisposable
     private readonly double _dormantIntervalMs;
     private const uint WaitInfinite = 0xFFFFFFFF;
 
-    public HighResFramePacer(IntPtr targetHwnd, double activeFps = 80.0, double dormantFps = 30.0)
+    public HighResFramePacer(IntPtr targetHwnd, double activeFps = 80.0, double dormantFps = 30.0, bool startPaused = false)
     {
         _targetHwnd = targetHwnd;
+        _paused = startPaused;
         _activeIntervalMs = 1000.0 / Math.Clamp(activeFps, 15.0, 120.0);
         _dormantIntervalMs = 1000.0 / Math.Clamp(dormantFps, 10.0, 60.0);
         _timerHandle = NativeMethods.CreateWaitableTimerEx(
@@ -97,6 +98,7 @@ internal sealed class HighResFramePacer : IDisposable
     private void Loop()
     {
         var handles = new[] { _timerHandle, _wakeEvent };
+        var wakeHandles = new[] { _wakeEvent };
         var sw = Stopwatch.StartNew();
         var nextDeadlineMs = sw.Elapsed.TotalMilliseconds;
 
@@ -106,7 +108,7 @@ internal sealed class HighResFramePacer : IDisposable
             {
                 if (_wakeEvent != IntPtr.Zero)
                 {
-                    NativeMethods.WaitForMultipleObjects(1, new[] { _wakeEvent }, false, WaitInfinite);
+                    NativeMethods.WaitForMultipleObjects(1, wakeHandles, false, WaitInfinite);
                 }
                 else
                 {
