@@ -142,6 +142,7 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
     mouseX: -999,
     mouseY: -999,
     mouseIn: false,
+    dragPointerId: null as number | null,
     draggingKey: null as string | null,
     dragStartX: 0,
     dragStartY: 0,
@@ -163,6 +164,18 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
     stateRef.current.dark = siteDark;
   }, [siteDark]);
 
+  const resetDrag = () => {
+    const s = stateRef.current;
+    s.dragPointerId = null;
+    s.draggingKey = null;
+    s.dragActive = false;
+    s.dragTargetKey = null;
+  };
+
+  const cancelDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (stateRef.current.dragPointerId === e.pointerId) resetDrag();
+  };
+
   const applyMode = (next: OrbMode) => {
     setMode(next);
     const s = stateRef.current;
@@ -173,9 +186,7 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
     s.hoveredKey = null;
     s.selectedKey = null;
     s.selectionIsHover = false;
-    s.draggingKey = null;
-    s.dragActive = false;
-    s.dragTargetKey = null;
+    resetDrag();
     s.splitResult = null;
     s.returnPearls = [];
     s.userTouched = false;
@@ -680,6 +691,7 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     const s = stateRef.current;
+    if (s.dragPointerId !== null) return;
     s.userTouched = true;
     s.autoCloseTimer = -1;
     s.autoSplitT = -1;
@@ -721,16 +733,22 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
         closeWindowByKey(s.hoveredKey);
         return;
       }
+      s.dragPointerId = e.pointerId;
       s.draggingKey = s.hoveredKey;
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Fall back to cancelling on pointer leave if capture is unavailable.
+      }
       s.dragStartX = x;
       s.dragStartY = y;
       s.dragActive = false;
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const s = stateRef.current;
-    if (!s.draggingKey) return;
+    if (s.dragPointerId !== e.pointerId || !s.draggingKey) return;
 
     if (s.dragActive && s.dragTargetKey && s.dragTargetKey !== s.draggingKey) {
       const left = s.windows.find((item) => item.key === s.draggingKey);
@@ -749,9 +767,10 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
       }
     }
 
-    s.draggingKey = null;
-    s.dragActive = false;
-    s.dragTargetKey = null;
+    resetDrag();
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
   };
 
   const rightHint =
@@ -791,10 +810,13 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
       <div
         ref={stageRef}
         onPointerMove={(e) => {
+          const pointerId = stateRef.current.dragPointerId;
+          if (pointerId !== null && pointerId !== e.pointerId) return;
           const rect = stageRef.current?.getBoundingClientRect();
           if (rect) updateHitAt(e.clientX - rect.left, e.clientY - rect.top);
         }}
-        onPointerLeave={() => {
+        onPointerLeave={(e) => {
+          if (!e.currentTarget.hasPointerCapture?.(e.pointerId)) cancelDrag(e);
           const s = stateRef.current;
           s.mouseIn = false;
           s.hoveredKey = null;
@@ -803,6 +825,8 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
         }}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
+        onPointerCancel={cancelDrag}
+        onLostPointerCapture={cancelDrag}
         className="relative h-[340px] w-full overflow-hidden rounded-[20px] border hairline select-none cursor-pointer"
         style={{
           background: siteDark
