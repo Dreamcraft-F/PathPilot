@@ -45,6 +45,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
     private bool _wasStaticEmptyPresented;
     private bool _wasOpen;
     private bool _hasCapture;
+    private bool _releasingCaptureInternally;
     private bool _isClosed;
     private bool _isEnabled = true;
 
@@ -275,7 +276,10 @@ public sealed class CelestialOrbWindow : WinForms.Form
         if (m.Msg == NativeMethods.WM_CAPTURECHANGED)
         {
             _hasCapture = false;
-            _renderer.CancelDrag();
+            if (!_releasingCaptureInternally)
+            {
+                _renderer.CancelDrag();
+            }
             m.Result = IntPtr.Zero;
             return;
         }
@@ -915,8 +919,11 @@ public sealed class CelestialOrbWindow : WinForms.Form
 
     private void HandleDirectLeftButtonUp()
     {
-        ReleaseMouseCaptureSafe();
-        if (!_isEnabled) return;
+        if (!_isEnabled)
+        {
+            ReleaseMouseCaptureSafe();
+            return;
+        }
 
         // 松手瞬间同步最新物理光标位置，杜绝最后 16ms 拖拽松手错失并排目标
         if (NativeMethods.GetCursorPos(out var pt) && _fullDipW > 1 && _fullDipH > 1)
@@ -926,7 +933,10 @@ public sealed class CelestialOrbWindow : WinForms.Form
             _renderer.UpdatePointer(localX, localY, true);
         }
 
+        // 必须先完成 EndLeftButtonUp 结算再释放鼠标捕获：
+        // Win32 ReleaseCapture() 会同步派发 WM_CAPTURECHANGED，若先释放会提前清掉拖拽源导致 50/50 并排与点击全部失效！
         _renderer.EndLeftButtonUp(out var activateWin, out var splitPair);
+        ReleaseMouseCaptureSafe();
         SyncOpenTransitionHooks();
 
         if (splitPair.HasValue)
@@ -952,7 +962,10 @@ public sealed class CelestialOrbWindow : WinForms.Form
     {
         if (!_hasCapture) return;
         _hasCapture = false;
-        try { NativeMethods.ReleaseCapture(); } catch { }
+        _releasingCaptureInternally = true;
+        try { NativeMethods.ReleaseCapture(); }
+        catch { }
+        finally { _releasingCaptureInternally = false; }
     }
 
     private void TriggerCloseTarget()

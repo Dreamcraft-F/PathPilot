@@ -748,9 +748,10 @@ public sealed class CelestialOrbRenderer : IDisposable
                 var inBox = _mouseX >= nh.X - 10f && _mouseX <= nh.X + nh.W + 10f &&
                             _mouseY >= nh.Y - 10f && _mouseY <= nh.Y + nh.H + 10f;
                 var dist = Hypot(_mouseX - nh.Cx, _mouseY - nh.Cy);
-                if ((inBox || dist <= bestDragDist) && dist < bestDragDist)
+                var effectiveDist = inBox ? MathF.Min(dist, bestDragDist - 0.1f) : dist;
+                if ((inBox || dist <= 56f) && effectiveDist < bestDragDist)
                 {
-                    bestDragDist = dist;
+                    bestDragDist = effectiveDist;
                     bestHit = nh;
                 }
             }

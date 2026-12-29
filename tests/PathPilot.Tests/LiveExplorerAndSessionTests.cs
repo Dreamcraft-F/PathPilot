@@ -242,4 +242,74 @@ public sealed class LiveExplorerAndSessionTests
             }
         }
     }
+
+    [Fact]
+    public void CelestialOrbRenderer_DragStarOntoAnotherStar_ProducesSplitPairAndCloses()
+    {
+        using var renderer = new CelestialOrbRenderer();
+        var winA = LiveExplorerWindow.Create(new IntPtr(201), @"D:\Workspace\Projects\Alpha");
+        var winB = LiveExplorerWindow.Create(new IntPtr(202), @"D:\Workspace\Projects\Beta");
+        renderer.SetLiveState(new[] { winA, winB });
+        renderer.Open();
+
+        using var surface = SKSurface.Create(new SKImageInfo(1440, 900, SKColorType.Bgra8888, SKAlphaType.Premul));
+        Assert.NotNull(surface);
+        for (var i = 0; i < 45; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        renderer.Render(surface!.Canvas, 1440f, 900f);
+
+        // 使用与 Get3DCamera / Project3DOrbit / BaseOrbitOffset 一致的 3D 透视坐标定位两颗卫星
+        float cx = 720f;
+        float cy = 900f * 0.615f;
+        float radius = 485f;
+        float pitch = 0.22f;
+        float fov = 1320f;
+        float angA = MathF.PI * 0.5f - 0.12f;
+        float angB = angA + MathF.PI;
+
+        static (float X, float Y) Proj(float ang, float r, float p, float ox, float oy, float f)
+        {
+            var x0 = MathF.Cos(ang) * r;
+            var z0 = MathF.Sin(ang) * r;
+            var y1 = z0 * MathF.Sin(p);
+            var z1 = z0 * MathF.Cos(p);
+            var persp = f / (f - z1);
+            return (ox + x0 * persp, oy + y1 * persp);
+        }
+
+        var (frontX, frontY) = Proj(angA, radius, pitch, cx, cy, fov);
+        var (backX, backY) = Proj(angB, radius, pitch, cx, cy, fov);
+
+        // 1. 先验证左键单击卫星（无拖拽）-> 结算返回 activateWin 并收起星环
+        renderer.UpdatePointer(frontX, frontY, inside: true);
+        renderer.BeginLeftButtonDown(frontX, frontY, out var clickAct, out var clickDirect, out var clickClose);
+        Assert.Equal(OrbActionKind.None, clickAct);
+        Assert.Null(clickDirect);
+        Assert.False(clickClose);
+        Assert.True(renderer.HasPendingDrag);
+        renderer.EndLeftButtonUp(out var clickedWin, out var clickSplit);
+        Assert.NotNull(clickedWin);
+        Assert.Null(clickSplit);
+        Assert.False(renderer.IsOpen);
+
+        // 2. 重新展开，验证拖动第一颗卫星至第二颗卫星上方 -> 松手返回 (Left, Right) 50/50 并排窗口对并收起星环
+        renderer.Open();
+        for (var i = 0; i < 45; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        renderer.Render(surface.Canvas, 1440f, 900f);
+
+        renderer.UpdatePointer(frontX, frontY, inside: true);
+        renderer.BeginLeftButtonDown(frontX, frontY, out var act, out var directWin, out var shouldClose);
+        Assert.Equal(OrbActionKind.None, act);
+        Assert.Null(directWin);
+        Assert.False(shouldClose);
+        Assert.True(renderer.HasPendingDrag);
+
+        renderer.UpdatePointer(backX, backY, inside: true, mouseButtonDown: true);
+        Assert.True(renderer.IsDragging);
+
+        renderer.EndLeftButtonUp(out var activateWin, out var splitPair);
+        Assert.Null(activateWin);
+        Assert.True(splitPair.HasValue);
+        Assert.NotEqual(splitPair!.Value.Left.Hwnd, splitPair.Value.Right.Hwnd);
+        Assert.False(renderer.IsOpen);
+    }
 }

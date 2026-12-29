@@ -414,11 +414,13 @@ public sealed class ShellInterop : IDisposable
     {
         int padLeft = 0, padTop = 0, padRight = 0, padBottom = 0;
         if (NativeMethods.GetWindowRect(hwnd, out var winRect) &&
+            winRect.Left > -10000 &&
             NativeMethods.DwmGetWindowAttribute(
                 hwnd,
                 NativeMethods.DWMWA_EXTENDED_FRAME_BOUNDS,
                 out NativeMethods.RECT extRect,
-                Marshal.SizeOf<NativeMethods.RECT>()) == 0)
+                Marshal.SizeOf<NativeMethods.RECT>()) == 0 &&
+            extRect.Right > extRect.Left)
         {
             // Win11 隐形阴影缩放边距通常约 7px（左/右/底），向外微扩补偿后两窗边缘严丝合缝贴齐
             padLeft = Math.Clamp(extRect.Left - winRect.Left, 0, 24);
@@ -432,17 +434,17 @@ public sealed class ShellInterop : IDisposable
         var w = Math.Max(200, (targetVisible.Right - targetVisible.Left) + padLeft + padRight);
         var h = Math.Max(200, (targetVisible.Bottom - targetVisible.Top) + padTop + padBottom);
 
-        // 先提升至 TOPMOST 同时精准落位，再立即退回 NOTOPMOST（保留两窗位于所有普通窗口最顶部）
+        // 先用 SWP_NOACTIVATE 走 HWND_TOPMOST -> HWND_NOTOPMOST 无锁提升两窗至所有普通窗口最前，避免触发前台闪烁锁
         NativeMethods.SetWindowPos(
             hwnd,
             NativeMethods.HWND_TOPMOST,
             x, y, w, h,
-            NativeMethods.SWP_SHOWWINDOW);
+            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
         NativeMethods.SetWindowPos(
             hwnd,
             NativeMethods.HWND_NOTOPMOST,
             0, 0, 0, 0,
-            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_SHOWWINDOW);
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
     }
 
     /// <summary>
