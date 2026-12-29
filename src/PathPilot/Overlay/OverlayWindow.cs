@@ -106,9 +106,6 @@ public sealed class OverlayWindow : WinForms.Form
         AllowDrop = true;
         Size = new System.Drawing.Size(1, 1);
 
-        MouseDown += OnOverlayMouseDown;
-        MouseUp += OnOverlayMouseUp;
-        MouseWheel += OnOverlayMouseWheel;
         DragEnter += OnDragEnterOrOver;
         DragOver += OnDragEnterOrOver;
         DragLeave += (_, _) => _isDraggingFile = false;
@@ -226,6 +223,53 @@ public sealed class OverlayWindow : WinForms.Form
                 (float)_fullDipH);
 
             m.Result = (IntPtr)(interactive ? NativeMethods.HTCLIENT : NativeMethods.HTTRANSPARENT);
+            return;
+        }
+
+        // 原生 WndProc 直收鼠标左/中/右/滚轮，彻底绕过 WinForms Size=(1,1) 与非激活窗口事件丢失
+        if (m.Msg == NativeMethods.WM_LBUTTONDOWN && _isEnabled)
+        {
+            UpdatePointerFromGlobalCursor(draggingFile: false);
+            var target = _renderer.HandleLeftClick();
+            if (!string.IsNullOrEmpty(target))
+            {
+                SetHighFreqMode(true);
+                PathJumpRequested?.Invoke(target);
+            }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (m.Msg == NativeMethods.WM_MBUTTONDOWN && _isEnabled)
+        {
+            UpdatePointerFromGlobalCursor(draggingFile: false);
+            TriggerCopyCurrentTarget();
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (m.Msg == NativeMethods.WM_RBUTTONUP && _isEnabled)
+        {
+            UpdatePointerFromGlobalCursor(draggingFile: false);
+            var node = _renderer.HandleRightClick();
+            if (node != null)
+            {
+                SetHighFreqMode(true);
+                FavoriteToggleRequested?.Invoke(node);
+            }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (m.Msg == NativeMethods.WM_MOUSEWHEEL && _isEnabled)
+        {
+            var delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+            if (delta != 0)
+            {
+                _renderer.HandleWheel(delta);
+                SetHighFreqMode(true);
+            }
+            m.Result = IntPtr.Zero;
             return;
         }
 
@@ -371,6 +415,12 @@ public sealed class OverlayWindow : WinForms.Form
         else
             exStyle &= ~NativeMethods.WS_EX_TRANSPARENT;
         NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, exStyle);
+        NativeMethods.SetWindowPos(
+            Handle,
+            IntPtr.Zero,
+            0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER |
+            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
         _isClickThroughApplied = clickThrough;
     }
 
@@ -551,42 +601,6 @@ public sealed class OverlayWindow : WinForms.Form
         canvas.Restore();
 
         surface.Present(Handle, dstLeft, dstTop);
-    }
-
-    private void OnOverlayMouseDown(object? sender, WinForms.MouseEventArgs e)
-    {
-        if (e.Button == WinForms.MouseButtons.Left)
-        {
-            var target = _renderer.HandleLeftClick();
-            if (!string.IsNullOrEmpty(target))
-            {
-                SetHighFreqMode(true);
-                PathJumpRequested?.Invoke(target);
-            }
-        }
-        else if (e.Button == WinForms.MouseButtons.Middle)
-        {
-            TriggerCopyCurrentTarget();
-        }
-    }
-
-    private void OnOverlayMouseUp(object? sender, WinForms.MouseEventArgs e)
-    {
-        if (e.Button == WinForms.MouseButtons.Right)
-        {
-            var node = _renderer.HandleRightClick();
-            if (node != null)
-            {
-                SetHighFreqMode(true);
-                FavoriteToggleRequested?.Invoke(node);
-            }
-        }
-    }
-
-    private void OnOverlayMouseWheel(object? sender, WinForms.MouseEventArgs e)
-    {
-        _renderer.HandleWheel(e.Delta);
-        SetHighFreqMode(true);
     }
 
     private FileDropAction ResolveEffectiveDropAction()

@@ -176,6 +176,7 @@ public partial class App : System.Windows.Application
         _orbWindow.TopLevelShellWindowEvent += (hwnd, created) =>
             _explorerMonitor?.NotifyTopLevelWindowShellEvent(hwnd, created);
         _orbWindow.OrbOpened += OnOrbOpened;
+        _orbWindow.OpenThisPcRequested += OnOpenThisPcRequested;
         _orbWindow.WindowActivateRequested += OnLiveWindowActivateRequested;
         _orbWindow.WindowCloseRequested += OnLiveWindowCloseRequested;
         _orbWindow.SplitTileRequested += OnLiveSplitTileRequested;
@@ -572,6 +573,11 @@ public partial class App : System.Windows.Application
     private void OnOrbOpened()
     {
         _ = RefreshLiveExplorerAsync(includeSnapshots: true, pulseOnChange: false);
+    }
+
+    private void OnOpenThisPcRequested()
+    {
+        ShellInterop.OpenThisPc();
     }
 
     private async Task RefreshLiveExplorerAsync(bool includeSnapshots, bool pulseOnChange)

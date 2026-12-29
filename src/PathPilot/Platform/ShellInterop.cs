@@ -336,21 +336,40 @@ public sealed class ShellInterop : IDisposable
         return NativeMethods.PostMessage(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
     }
 
+    public static void OpenThisPc()
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = "shell:MyComputerFolder",
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
     /// <summary>
-    /// 将两个资源管理器窗口在所在显示器的工作区内严丝合缝左右 50% / 50% 并排（先恢复最小化再选显示器，含 DWM 隐形边框补偿与可靠置顶）。
+    /// 将两个资源管理器窗口在当前显示器工作区内严丝合缝左右 50% / 50% 并排，
+    /// 通过 HWND_TOPMOST -> HWND_NOTOPMOST 无锁 Z 序提升确保双窗 100% 同时浮至最前不被浏览器/IDE 盖住。
     /// </summary>
     public static bool TileExplorerWindowsSideBySide(IntPtr leftHwnd, IntPtr rightHwnd)
     {
         if (leftHwnd == IntPtr.Zero || rightHwnd == IntPtr.Zero || leftHwnd == rightHwnd) return false;
         if (!NativeMethods.IsWindow(leftHwnd) || !NativeMethods.IsWindow(rightHwnd)) return false;
 
-        // 先恢复最小化/最大化窗口，避免最小化窗口坐标 (-32000,-32000) 选错显示器或读出无效边框
-        if (NativeMethods.IsIconic(leftHwnd) || NativeMethods.IsZoomed(leftHwnd))
-            NativeMethods.ShowWindow(leftHwnd, NativeMethods.SW_RESTORE);
-        if (NativeMethods.IsIconic(rightHwnd) || NativeMethods.IsZoomed(rightHwnd))
-            NativeMethods.ShowWindow(rightHwnd, NativeMethods.SW_RESTORE);
+        // 优先取光标所在显示器工作区，杜绝最小化窗口坐标 (-32000,-32000) 选错屏
+        IntPtr monitor = IntPtr.Zero;
+        if (NativeMethods.GetCursorPos(out var curPt))
+        {
+            monitor = NativeMethods.MonitorFromPoint(curPt, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        }
+        if (monitor == IntPtr.Zero)
+        {
+            monitor = NativeMethods.MonitorFromWindow(leftHwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        }
 
-        var monitor = NativeMethods.MonitorFromWindow(leftHwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
         var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
         if (monitor == IntPtr.Zero || !NativeMethods.GetMonitorInfo(monitor, ref mi))
         {
@@ -361,6 +380,11 @@ public sealed class ShellInterop : IDisposable
         var workW = work.Right - work.Left;
         var workH = work.Bottom - work.Top;
         if (workW <= 100 || workH <= 100) return false;
+
+        if (NativeMethods.IsIconic(leftHwnd) || NativeMethods.IsZoomed(leftHwnd))
+            NativeMethods.ShowWindow(leftHwnd, NativeMethods.SW_RESTORE);
+        if (NativeMethods.IsIconic(rightHwnd) || NativeMethods.IsZoomed(rightHwnd))
+            NativeMethods.ShowWindow(rightHwnd, NativeMethods.SW_RESTORE);
 
         var halfW = workW / 2;
         var leftRect = new NativeMethods.RECT
@@ -378,16 +402,15 @@ public sealed class ShellInterop : IDisposable
             Bottom = work.Bottom
         };
 
-        PositionWindowCompensated(leftHwnd, leftRect);
-        PositionWindowCompensated(rightHwnd, rightRect);
+        // 先摆右窗再摆左窗，每窗均走 HWND_TOPMOST -> HWND_NOTOPMOST 穿透系统前台闪烁锁，确保两窗并肩置顶
+        PositionAndRaiseCompensated(rightHwnd, rightRect);
+        PositionAndRaiseCompensated(leftHwnd, leftRect);
 
-        // 通过可靠前台激活把左右两窗一并提至前景，避免被浏览器/IDE 盖在后面
-        ActivateExplorerWindow(rightHwnd);
         ActivateExplorerWindow(leftHwnd);
         return true;
     }
 
-    private static void PositionWindowCompensated(IntPtr hwnd, NativeMethods.RECT targetVisible)
+    private static void PositionAndRaiseCompensated(IntPtr hwnd, NativeMethods.RECT targetVisible)
     {
         int padLeft = 0, padTop = 0, padRight = 0, padBottom = 0;
         if (NativeMethods.GetWindowRect(hwnd, out var winRect) &&
@@ -397,7 +420,7 @@ public sealed class ShellInterop : IDisposable
                 out NativeMethods.RECT extRect,
                 Marshal.SizeOf<NativeMethods.RECT>()) == 0)
         {
-            // Win11 隐形阴影缩放边距通常约 7px（左/右/底），向外微扩补偿后两窗边缘可严丝合缝贴齐
+            // Win11 隐形阴影缩放边距通常约 7px（左/右/底），向外微扩补偿后两窗边缘严丝合缝贴齐
             padLeft = Math.Clamp(extRect.Left - winRect.Left, 0, 24);
             padTop = Math.Clamp(extRect.Top - winRect.Top, 0, 24);
             padRight = Math.Clamp(winRect.Right - extRect.Right, 0, 24);
@@ -406,17 +429,20 @@ public sealed class ShellInterop : IDisposable
 
         var x = targetVisible.Left - padLeft;
         var y = targetVisible.Top - padTop;
-        var w = (targetVisible.Right - targetVisible.Left) + padLeft + padRight;
-        var h = (targetVisible.Bottom - targetVisible.Top) + padTop + padBottom;
+        var w = Math.Max(200, (targetVisible.Right - targetVisible.Left) + padLeft + padRight);
+        var h = Math.Max(200, (targetVisible.Bottom - targetVisible.Top) + padTop + padBottom);
 
+        // 先提升至 TOPMOST 同时精准落位，再立即退回 NOTOPMOST（保留两窗位于所有普通窗口最顶部）
         NativeMethods.SetWindowPos(
             hwnd,
-            IntPtr.Zero,
-            x,
-            y,
-            Math.Max(200, w),
-            Math.Max(200, h),
-            NativeMethods.SWP_NOZORDER | NativeMethods.SWP_SHOWWINDOW);
+            NativeMethods.HWND_TOPMOST,
+            x, y, w, h,
+            NativeMethods.SWP_SHOWWINDOW);
+        NativeMethods.SetWindowPos(
+            hwnd,
+            NativeMethods.HWND_NOTOPMOST,
+            0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_SHOWWINDOW);
     }
 
     /// <summary>

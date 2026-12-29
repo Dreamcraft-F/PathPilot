@@ -19,6 +19,7 @@ internal static class NativeMethods
     public const int WM_LBUTTONDOWN = 0x0201;
     public const int WM_LBUTTONUP = 0x0202;
     public const int WM_RBUTTONDOWN = 0x0204;
+    public const int WM_RBUTTONUP = 0x0205;
     public const int WM_MBUTTONDOWN = 0x0207;
     public const int WM_MOUSEWHEEL = 0x020A;
     public const int WM_CAPTURECHANGED = 0x0215;
@@ -36,6 +37,7 @@ internal static class NativeMethods
     public const int HSHELL_WINDOWCREATED = 1;
     public const int HSHELL_WINDOWDESTROYED = 2;
     public static readonly IntPtr HWND_TOPMOST = new(-1);
+    public static readonly IntPtr HWND_NOTOPMOST = new(-2);
 
     public const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
     public const uint TIMER_ALL_ACCESS = 0x001F0003;

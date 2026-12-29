@@ -137,10 +137,19 @@ public sealed class LiveExplorerAndSessionTests
     {
         using var renderer = new CelestialOrbRenderer();
 
-        // 0 个窗口 -> 完全休眠（无恢复现场残留，节拍器停摆 0% CPU）
+        // 0 个窗口 -> 静默空星核常驻（0 卫星、悬停不展开、主动左键点击返回 OpenThisPc）
         renderer.SetLiveState(Array.Empty<LiveExplorerWindow>());
-        Assert.True(renderer.IsCompletelyIdle);
-        Assert.False(renderer.HasAnyPresence);
+        Assert.True(renderer.IsQuietEmptyState);
+        Assert.False(renderer.HasOpenWindows);
+        Assert.True(renderer.HasAnyPresence);
+
+        var emptyOrbPos = CelestialOrbRenderer.GetOrbCenter(1440f, 900f);
+        renderer.UpdatePointer(emptyOrbPos.X, emptyOrbPos.Y, inside: true);
+        for (var i = 0; i < 20; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        Assert.False(renderer.IsOpen); // 悬停空星核绝不误展开
+
+        renderer.BeginLeftButtonDown(emptyOrbPos.X, emptyOrbPos.Y, out var emptyAct, out _, out _);
+        Assert.Equal(OrbActionKind.OpenThisPc, emptyAct);
 
         // 仅 1 个窗口时也允许滚轮顺滑转环 + 点击中央预览区直接切窗
         var single = new[]
@@ -164,6 +173,7 @@ public sealed class LiveExplorerAndSessionTests
         Assert.True(renderer.HasActiveAnimation || renderer.IsOpen);
 
         // 按下鼠标左键拖动经过右下角时严禁误唤醒星环
+        renderer.UpdatePointer(500f, 500f, inside: true);
         renderer.Close();
         for (var i = 0; i < 45; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
         var orbCenter = CelestialOrbRenderer.GetOrbCenter(1440f, 900f);

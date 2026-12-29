@@ -7,7 +7,8 @@ namespace PathPilot.Overlay.CelestialOrb;
 public enum OrbActionKind
 {
     None,
-    ClearAll
+    ClearAll,
+    OpenThisPc
 }
 
 /// <summary>
@@ -200,14 +201,15 @@ public sealed class CelestialOrbRenderer : IDisposable
     }
 
     public bool IsOpen => _isOpen;
-    public bool HasAnyPresence => _windows.Count > 0;
+    public bool HasOpenWindows => _windows.Count > 0;
+    public bool HasAnyPresence => true; // 0 窗口时保留静默空星核（0 卫星、点击开此电脑）
     public bool IsDragging => _dragActive;
     public bool HasPendingDrag => _draggingWinKey != null;
     public bool WantsPointerCursor =>
         _hoveredWinKey != null ||
         _hoveredStage ||
         _hoveredAction != OrbActionKind.None ||
-        (_expandSpring.Val < 0.1f && HasAnyPresence && IsNearDormantOrb(_mouseX, _mouseY, _lastW, _lastH, OrbWakeRadiusDip));
+        (_expandSpring.Val < 0.1f && IsNearDormantOrb(_mouseX, _mouseY, _lastW, _lastH, OrbWakeRadiusDip));
 
     public bool NeedsFullCanvas =>
         _isOpen ||
@@ -224,9 +226,9 @@ public sealed class CelestialOrbRenderer : IDisposable
         MathF.Abs(_orbitRotation.Vel) > 0.005f;
 
     /// <summary>
-    /// 0 个在场窗口且无上次现场快照、无动画残留时返回 true，宿主持此可彻底停摆节拍器（0.00% CPU）。
+    /// 0 个在场窗口且无展开/回流/脉冲动画时返回 true：仅保持静默空星核静态帧，无需 30fps 重绘（~0% CPU）。
     /// </summary>
-    public bool IsCompletelyIdle => !HasAnyPresence && !NeedsFullCanvas && _orbPulse <= 0.005f;
+    public bool IsQuietEmptyState => !HasOpenWindows && !NeedsFullCanvas && _orbPulse <= 0.005f;
 
     public CelestialOrbRenderer()
     {
@@ -332,7 +334,7 @@ public sealed class CelestialOrbRenderer : IDisposable
 
     public void Open()
     {
-        if (!HasAnyPresence) return;
+        if (!HasOpenWindows) return;
         _isOpen = true;
         _selectionIsHover = false;
         _selectedWinKey = null;
@@ -442,9 +444,18 @@ public sealed class CelestialOrbRenderer : IDisposable
         directActivateWindow = null;
         shouldCloseOverlay = false;
 
-        if (!_isOpen && HasAnyPresence && IsNearDormantOrb(x, y, _lastW, _lastH, OrbWakeRadiusDip))
+        if (!_isOpen && IsNearDormantOrb(x, y, _lastW, _lastH, OrbWakeRadiusDip))
         {
-            Open();
+            if (HasOpenWindows)
+            {
+                Open();
+            }
+            else
+            {
+                // 0 个窗口时左键点击静默空星核 -> 直接打开「此电脑」
+                actionKind = OrbActionKind.OpenThisPc;
+                _orbPulse = 1.0f;
+            }
             return;
         }
 
@@ -491,6 +502,9 @@ public sealed class CelestialOrbRenderer : IDisposable
         splitPair = null;
 
         if (_draggingWinKey == null) return;
+
+        // 松手瞬间立刻重算一次命中（扩大拖拽吸附半径），彻底杜绝快速松手漏吸附
+        UpdateHitTest();
 
         var dragged = _windows.FirstOrDefault(w => w.Key == _draggingWinKey);
         if (_dragActive)
@@ -599,8 +613,8 @@ public sealed class CelestialOrbRenderer : IDisposable
         _gazeX.Step(90f, 12f, dt);
         _gazeY.Step(90f, 12f, dt);
 
-        // 拖拽窗口、拉滚动条、系统拖放文件、或模块 A/托盘已展开期间禁止悬停误唤醒星环
-        if (!_isOpen && HasAnyPresence && _mouseIn && !_mouseButtonDown && !_systemDragActive && !_wakeSuppressed && distOrb < OrbWakeRadiusDip)
+        // 0 窗口时悬停绝不展开空环、也不自动弹此电脑（仅主动点击打开此电脑）；1+ 窗口且未拖拽/未抑制时轻触展开
+        if (!_isOpen && HasOpenWindows && _mouseIn && !_mouseButtonDown && !_systemDragActive && !_wakeSuppressed && distOrb < OrbWakeRadiusDip)
         {
             _hoverWakeDwell += dt;
             if (_hoverWakeDwell >= HoverWakeDwellSec)
@@ -725,9 +739,22 @@ public sealed class CelestialOrbRenderer : IDisposable
 
         NodeHit? bestHit = null;
         var bestZ = float.NegativeInfinity;
+        var bestDragDist = 56f; // 拖拽并排时 56px 宽容吸附半径，一拖即吸
         foreach (var nh in _nodeHits)
         {
-            if (_mouseX >= nh.X && _mouseX <= nh.X + nh.W && _mouseY >= nh.Y && _mouseY <= nh.Y + nh.H && nh.Z >= bestZ)
+            if (_dragActive)
+            {
+                if (nh.Key == _draggingWinKey) continue;
+                var inBox = _mouseX >= nh.X - 10f && _mouseX <= nh.X + nh.W + 10f &&
+                            _mouseY >= nh.Y - 10f && _mouseY <= nh.Y + nh.H + 10f;
+                var dist = Hypot(_mouseX - nh.Cx, _mouseY - nh.Cy);
+                if ((inBox || dist <= bestDragDist) && dist < bestDragDist)
+                {
+                    bestDragDist = dist;
+                    bestHit = nh;
+                }
+            }
+            else if (_mouseX >= nh.X && _mouseX <= nh.X + nh.W && _mouseY >= nh.Y && _mouseY <= nh.Y + nh.H && nh.Z >= bestZ)
             {
                 bestZ = nh.Z;
                 bestHit = nh;
@@ -850,24 +877,30 @@ public sealed class CelestialOrbRenderer : IDisposable
         if (fade <= 0.01f) return;
 
         var hasOpen = _windows.Count > 0;
-        if (!hasOpen) return;
-
         var orb = GetOrbCenter(width, height);
-        var cx = orb.X + _gazeX.Val;
-        var cy = orb.Y + _gazeY.Val;
-        var breath = MathF.Sin(_time * 1.5f) * 0.8f;
+        var hoverEmpty = !hasOpen && _mouseIn && IsNearDormantOrb(_mouseX, _mouseY, width, height, OrbWakeRadiusDip);
+
+        // 0 窗口态：保留沉静空星核（0 卫星、42% 柔和存在感，悬停微亮），点击可直达「此电脑」
+        var cx = orb.X + (hasOpen || hoverEmpty ? _gazeX.Val : 0f);
+        var cy = orb.Y + (hasOpen || hoverEmpty ? _gazeY.Val : 0f);
+        var breath = hasOpen ? MathF.Sin(_time * 1.5f) * 0.8f : 0f;
         var pulse = _orbPulse;
         const float tiltDeg = -25.2f;
-        var rx = 14.5f + breath + pulse * 6f;
-        var ry = 7.2f + breath * 0.35f + pulse * 3f;
+        var rx = (hasOpen ? 14.5f : 13.0f) + breath + pulse * 6f;
+        var ry = (hasOpen ? 7.2f : 6.4f) + breath * 0.35f + pulse * 3f;
+        var presenceScale = hasOpen ? 1.0f : (hoverEmpty ? 0.78f : 0.48f);
 
-        var haloR = 18f + pulse * 12f;
+        // 铺设肉眼不可见的 alpha=1 圆形点击承接区（确保点空星环中间透明区域也能 100% 触发左键打开此电脑）
+        _fillPaint.Color = new SKColor(0, 0, 0, 1);
+        canvas.DrawCircle(cx, cy, OrbWakeRadiusDip, _fillPaint);
+
+        var haloR = (hasOpen ? 18f : 15f) + pulse * 12f;
         using (var haloShader = SKShader.CreateRadialGradient(
             new SKPoint(cx, cy),
             haloR,
             new[]
             {
-                WithAlpha(theme.Tint, ((theme.Dark ? 0.24f : 0.16f) + pulse * 0.22f) * fade),
+                WithAlpha(theme.Tint, ((theme.Dark ? 0.24f : 0.16f) * presenceScale + pulse * 0.22f) * fade),
                 WithAlpha(theme.Tint, 0f)
             },
             new[] { 0f, 1f },
@@ -885,21 +918,21 @@ public sealed class CelestialOrbRenderer : IDisposable
         var ovalRect = new SKRect(-rx, -ry, rx, ry);
 
         // 后半环
-        _strokePaint.Color = WithAlpha(theme.Tint, (theme.Dark ? 0.20f : 0.28f) * fade);
+        _strokePaint.Color = WithAlpha(theme.Tint, (theme.Dark ? 0.20f : 0.28f) * presenceScale * fade);
         _strokePaint.StrokeWidth = 0.85f;
         _strokePaint.StrokeCap = SKStrokeCap.Butt;
         canvas.DrawArc(ovalRect, 180f, 180f, false, _strokePaint);
 
         // 中心光核
-        _fillPaint.Color = WithAlpha(theme.Primary, 0.90f * fade);
-        canvas.DrawCircle(0f, 0f, 2.4f + MathF.Sin(_time * 2.0f) * 0.28f + pulse * 1.1f, _fillPaint);
+        _fillPaint.Color = WithAlpha(theme.Primary, (hasOpen ? 0.90f : (hoverEmpty ? 0.78f : 0.56f)) * fade);
+        canvas.DrawCircle(0f, 0f, (hasOpen ? 2.4f : 2.0f) + (hasOpen ? MathF.Sin(_time * 2.0f) * 0.28f : 0f) + pulse * 1.1f, _fillPaint);
 
         // 前半环
-        _strokePaint.Color = WithAlpha(theme.Tint, (theme.Dark ? 0.52f : 0.66f) * fade);
+        _strokePaint.Color = WithAlpha(theme.Tint, (theme.Dark ? 0.52f : 0.66f) * presenceScale * fade);
         _strokePaint.StrokeWidth = 1.0f;
         canvas.DrawArc(ovalRect, 0f, 180f, false, _strokePaint);
 
-        // 环绕微卫星（1..6 颗 = 在场资源管理器窗口数）
+        // 环绕微卫星（0 窗口时为 0 颗；1..6 窗口时等量显示琥珀微卫星）
         var satCount = Math.Min(6, _windows.Count);
         for (var i = 0; i < satCount; i++)
         {

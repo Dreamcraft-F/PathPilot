@@ -617,11 +617,66 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
                     DrawSubBranchesOrBreadcrumbs(canvas, activeEntry, pal, exp * EaseOutCubic(_branchOpenAnim), width, height);
                 }
             }
+
+            // 为 UpdateLayeredWindow 的逐像素 Alpha 命中检测铺设肉眼不可见的 alpha=1 承接层（DstOver 绝不污染文字抗锯齿），
+            // 彻底消除点击长面包屑字母空隙（超出柔雾半径的 alpha=0 像素）时意外穿透到底层窗口的问题！
+            DrawInteractiveAlphaCatchLayer(canvas, width, height);
         }
 
         if (!string.IsNullOrEmpty(SearchQuery) && exp > 0.1f) DrawFloatingSearch(canvas, pal, exp, width, height);
         else if (IsSelectAllActive && exp > 0.1f) DrawSelectAllBanner(canvas, pal, exp, width, height);
         if (_whisperAlpha > 0.01f) DrawWhisper(canvas, pal, width, height);
+    }
+
+    private void DrawInteractiveAlphaCatchLayer(SKCanvas canvas, float width, float height)
+    {
+        _reusePaint.Style = SKPaintStyle.Fill;
+        _reusePaint.Shader = null;
+        _reusePaint.Color = new SKColor(0, 0, 0, 1);
+        _reusePaint.BlendMode = SKBlendMode.DstOver;
+
+        try
+        {
+            // 1. 主光波节点轴线区
+            if (Dock == DockEdge.Right)
+                canvas.DrawRect(MathF.Max(0f, width - 195f), 0f, 195f, height, _reusePaint);
+            else if (Dock == DockEdge.Left)
+                canvas.DrawRect(0f, 0f, MathF.Min(width, 195f), height, _reusePaint);
+            else
+                canvas.DrawRect(0f, MathF.Max(0f, height - 145f), width, 145f, _reusePaint);
+
+            // 2. 展开的支脉/面包屑连续包围盒（与 IsPointInteractive 几何 1:1 对齐）
+            if (_activeKey != null && _activeHitRects.Count > 0)
+            {
+                float minX = float.MaxValue, maxX = float.MinValue;
+                float minY = float.MaxValue, maxY = float.MinValue;
+                foreach (var hr in _activeHitRects)
+                {
+                    minX = MathF.Min(minX, hr.X - 56f);
+                    maxX = MathF.Max(maxX, hr.X + hr.W + 56f);
+                    minY = MathF.Min(minY, hr.Y - 32f);
+                    maxY = MathF.Max(maxY, hr.Y + hr.H + 32f);
+                }
+
+                if (Dock == DockEdge.Right) maxX = width;
+                else if (Dock == DockEdge.Left) minX = 0f;
+                else maxY = height;
+
+                minX = Math.Clamp(minX, 0f, width);
+                maxX = Math.Clamp(maxX, 0f, width);
+                minY = Math.Clamp(minY, 0f, height);
+                maxY = Math.Clamp(maxY, 0f, height);
+
+                if (maxX > minX && maxY > minY)
+                {
+                    canvas.DrawRect(minX, minY, maxX - minX, maxY - minY, _reusePaint);
+                }
+            }
+        }
+        finally
+        {
+            _reusePaint.BlendMode = SKBlendMode.SrcOver;
+        }
     }
 
     private List<LayoutEntry> ComputeNodeLayout(float width, float height)
