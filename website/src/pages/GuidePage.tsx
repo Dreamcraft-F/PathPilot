@@ -12,7 +12,8 @@ const GUIDE_SECTIONS = [
   { id: 'gestures', title: '收藏、复制与精准删除' },
   { id: 'search', title: '拼音盲打与终端直达' },
   { id: 'drop', title: '拖放文件归档' },
-  { id: 'portable', title: '托盘、便携数据与卸载' },
+  { id: 'orb', title: '在场星环（窗口管家）' },
+  { id: 'portable', title: '托盘组装、便携与卸载' },
   { id: 'engineering', title: '工程架构与透明规格' },
 ];
 
@@ -44,7 +45,7 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
         >
           <Download className="h-3.5 w-3.5" />
           <span>下载最新版</span>
-          <span className="font-mono text-[11px] opacity-65">5.73 MB</span>
+          <span className="font-mono text-[11px] opacity-65">5.84 MB</span>
         </a>
       </div>
 
@@ -205,13 +206,48 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
             </div>
           </section>
 
-          {/* 5. Tray, Portable & Uninstall (Single backslashes verified!) */}
-          <section id="portable" className="scroll-mt-20">
-            <h2 className="text-lg font-medium text-[var(--text-primary)]">5. 托盘、便携数据与卸载</h2>
+          {/* 5. Celestial Orb (Live Explorer Steward) */}
+          <section id="orb" className="scroll-mt-20">
+            <h2 className="text-lg font-medium text-[var(--text-primary)]">5. 在场星环（已开窗口管家）</h2>
+            <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+              与历史光波并行的独立模块：实时接管桌面当前所有已打开的文件资源管理器窗口，可在托盘自由开关。
+            </p>
             <div className="mt-4 divide-y hairline rounded-xl border hairline text-[13.5px]">
               <GuideRow
-                label="4 行极简托盘"
-                desc="左键或右键任务栏托盘图标弹出原生 WPF 悬浮卡片：停靠边缘、拖放默认动作、开机自动启动、退出，自动跟随 Windows 深/浅色。"
+                label="右下角微星核"
+                desc="右下角静卧一颗微土星环，环绕的琥珀微卫星数量实时等于当前已开资源管理器数量；当 0 个窗口在场时，保持沉静空星核（悬停不误展开），左键轻点直达「此电脑」。"
+              />
+              <GuideRow
+                label="3D 星环与光学亚克力"
+                desc="轻触有卫星的微星核，视野中央顺滑展开 3D 立体土星环；背景自动感知当前屏幕亮度，在亮色窗口上呈现瓷白亚克力 + 深墨星环，在暗色/壁纸上呈现深曜石亚克力 + 月白星环。"
+              />
+              <GuideRow
+                label="滚轮透视与一键切窗"
+                desc="滚轮沿轨道细腻滑行，上方常驻浮空透视目标目录内的子文件夹与文件；鼠标悬停任意卫星即直显目录不转环。左键点击卫星或中央浮空预览区，或按 Enter 均可立即切窗前置。"
+              />
+              <GuideRow
+                label="拖拽双星 50/50 并排"
+                desc="在 3D 星环中按住一颗卫星拖到另一颗卫星上，出现「松手左右 50/50 并排」提示后松手，两窗自动补偿 Win11 隐形阴影边距严丝合缝左右平铺并同时置顶。"
+              />
+              <GuideRow
+                label={
+                  <span className="flex flex-wrap gap-1.5">
+                    <kbd className="kbd-chip">鼠标中键</kbd>
+                    <kbd className="kbd-chip">Delete</kbd>
+                  </span>
+                }
+                desc="精准秒关当前悬停或前方聚焦的资源管理器窗口（仅作用于星环，绝不误关其他软件）；底部轻点「全部关闭」可一键清场。"
+              />
+            </div>
+          </section>
+
+          {/* 6. Tray, Portable & Uninstall (Single backslashes verified!) */}
+          <section id="portable" className="scroll-mt-20">
+            <h2 className="text-lg font-medium text-[var(--text-primary)]">6. 托盘组装、便携数据与卸载</h2>
+            <div className="mt-4 divide-y hairline rounded-xl border hairline text-[13.5px]">
+              <GuideRow
+                label="5 行极简托盘"
+                desc="左键或右键任务栏托盘图标弹出原生 WPF 悬浮卡片：启用模块（光波 / 星环独立开关）、停靠边缘、拖放默认动作、开机自动启动、退出，自动跟随 Windows 深/浅色。"
               />
               <GuideRow
                 label="极速零延迟自启"
@@ -228,21 +264,21 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
             </div>
           </section>
 
-          {/* 6. Engineering Transparency (Moved here cleanly from homepage) */}
+          {/* 7. Engineering Transparency (Moved here cleanly from homepage) */}
           <section id="engineering" className="scroll-mt-20">
-            <h2 className="text-lg font-medium text-[var(--text-primary)]">6. 工程架构与透明规格</h2>
+            <h2 className="text-lg font-medium text-[var(--text-primary)]">7. 工程架构与透明规格</h2>
             <div className="mt-4 divide-y hairline rounded-xl border hairline text-[13.5px]">
               <GuideRow
                 label="原生栈与内存控制"
-                desc="基于 C# / .NET 8 (net8.0-windows) + 原生 Win32 UpdateLayeredWindow + SkiaSharp + SQLite (WAL)。绕过 WPF 软件合成双缓冲与显卡 D3D9 驱动，休眠态自动收缩至 72 DIP 窄条，常驻 Private 内存稳定在 ~40 MB。"
+                desc="基于 C# / .NET 8 (net8.0-windows) + 原生 Win32 UpdateLayeredWindow + SkiaSharp + SQLite (WAL)。绕过 WPF 软件合成双缓冲与显卡 D3D9 驱动，光波与星环休眠态分别收缩为 72 DIP 窄条与 72×72 DIP 微画布，收起 5 秒自动归还全屏 DIB，常驻 Private 内存稳定在 ~40–50 MB。"
               />
               <GuideRow
                 label="穿透、采样与帧率调度"
-                desc="原生 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE 窗口配合动态 WS_EX_TRANSPARENT 内核穿透；单次 1px BitBlt 采样 7 段真实背景折射；高精度硬件定时器驱动休眠 30 fps / 交互 80 fps 双频调度。"
+                desc="原生 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE 窗口配合动态 WS_EX_TRANSPARENT 内核穿透；单次 1px BitBlt 采样 7 段真实背景折射；星环展开单次预烘焙自适应亚克力散景，0 窗空星核与禁用模块自动停摆零耗电。"
               />
               <GuideRow
                 label="纯事件采集与聚类"
-                desc="仅监听 CabinetWClass 的 SetWinEventHook 事件并在专用 STA 线程通过 ShellTabWindowClass / IShellWindows 精准读取 Win11 活跃标签页；不依赖 .git，纯路径拓扑 Radix Trie 局部 LCA 聚类。"
+                desc="采用 Win32 RegisterShellHookWindow 仅监听顶层窗口创建/销毁（零子控件事件风暴），配合 CabinetWClass SetWinEventHook 在专用 STA 线程通过 ShellTabWindowClass / IShellWindows 精准读取 Win11 活跃标签页；不依赖 .git，纯路径拓扑 Radix Trie 局部 LCA 聚类。"
               />
               <GuideRow
                 label="100% 本地离线"
