@@ -68,9 +68,9 @@ public sealed class DwellTracker : IDisposable
                     flushPath = _confirmedDisplay;
                     flushExtraMs = Math.Min(elapsed, 3_600_000L); // 单次上限 1 小时防挂机溢出
                 }
-                _confirmedNorm = null;
-                _confirmedDisplay = null;
             }
+            _confirmedNorm = null;
+            _confirmedDisplay = null;
 
             if (norm != null && display != null)
             {
