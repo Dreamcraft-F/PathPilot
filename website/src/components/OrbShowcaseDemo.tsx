@@ -220,11 +220,7 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
       s.selectionIsHover = false;
     }
     s.orbPulse = 1.0;
-    showWhisper(
-      s.windows.length === 0
-        ? '已全部归静 · 轻点右下角空星核打开此电脑'
-        : `已关闭 · ${win.folder}`
-    );
+    showWhisper(`已关闭 · ${win.folder}`);
   };
 
   const clearAllWindows = () => {
@@ -593,7 +589,27 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
     };
 
     rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
+
+    // 必须用原生 { passive: false } 监听 wheel，否则 React 默认 passive 监听会忽略 preventDefault 导致页面跟着滚动
+    const stageEl = stageRef.current;
+    const handleNativeWheel = (e: WheelEvent) => {
+      const s = stateRef.current;
+      if (s.windows.length === 0 || s.splitResult) return;
+      e.preventDefault();
+      e.stopPropagation();
+      s.userTouched = true;
+      s.selectionIsHover = false;
+      s.selectedKey = null;
+      s.hoveredKey = null;
+      const notches = Math.max(-1.5, Math.min(1.5, e.deltaY / 120));
+      s.rotTarget += notches * 0.32;
+    };
+    stageEl?.addEventListener('wheel', handleNativeWheel, { passive: false });
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      stageEl?.removeEventListener('wheel', handleNativeWheel);
+    };
   }, []);
 
   const updateHitAt = (x: number, y: number) => {
@@ -738,25 +754,13 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
     s.dragTargetKey = null;
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    const s = stateRef.current;
-    if (s.windows.length === 0 || s.splitResult) return;
-    e.preventDefault();
-    s.userTouched = true;
-    s.selectionIsHover = false;
-    s.selectedKey = null;
-    s.hoveredKey = null;
-    const notches = Math.max(-1.5, Math.min(1.5, e.deltaY / 120));
-    s.rotTarget += notches * 0.32;
-  };
-
   const rightHint =
     mode === 'inspect'
       ? `滚轮或悬停透视 · ${liveCount} 窗在场`
       : mode === 'close'
         ? liveCount > 0
           ? `点击星点秒关 · 剩余 ${liveCount} 窗`
-          : '0 窗静默 · 点右下角空星核重开'
+          : '0 窗在场'
         : '按住任意星点拖到另一颗松手';
 
   return (
@@ -799,7 +803,6 @@ export function OrbShowcaseDemo({ siteDark }: OrbShowcaseDemoProps) {
         }}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
-        onWheel={handleWheel}
         className="relative h-[340px] w-full overflow-hidden rounded-[20px] border hairline select-none cursor-pointer"
         style={{
           background: siteDark
@@ -984,24 +987,15 @@ function renderEmptyCalmStage(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  dark: boolean,
-  inkRgb: string,
-  muteRgb: string,
+  _dark: boolean,
+  _inkRgb: string,
+  _muteRgb: string,
   accentRgb: string
 ) {
-  const cx = w * 0.5;
-  const cy = h * 0.48;
   ctx.textAlign = 'center';
-  ctx.font = '500 14px "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif';
-  ctx.fillStyle = `rgba(${inkRgb}, ${dark ? 0.82 : 0.80})`;
-  ctx.fillText('桌面已归于清净', Math.round(cx), Math.round(cy - 6));
-
-  ctx.font = '400 12px "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif';
-  ctx.fillStyle = `rgba(${muteRgb}, ${dark ? 0.72 : 0.76})`;
-  ctx.fillText('0 个资源管理器在场 · 右下角保留沉静空星核', Math.round(cx), Math.round(cy + 18));
-
-  ctx.fillStyle = `rgba(${accentRgb}, 0.88)`;
-  ctx.fillText('点击任意处重开演示窗口', Math.round(cx), Math.round(cy + 42));
+  ctx.font = '400 12.5px "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = `rgba(${accentRgb}, 0.85)`;
+  ctx.fillText('点击任意处重开演示窗口', Math.round(w * 0.5), Math.round(h * 0.52));
 }
 
 function renderSplitPreview(
