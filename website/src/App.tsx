@@ -8,11 +8,15 @@ import { HomePage } from './pages/HomePage';
 
 type RouteView = 'home' | 'guide' | 'cinema';
 
+function isGuideHash(hash: string) {
+  return hash === '#/guide' || hash.startsWith('#/guide/');
+}
+
 function resolveRoute(): RouteView {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
   const hash = window.location.hash.replace(/\/+$/, '');
   if (hash === '#/cinema' || path.endsWith('/cinema')) return 'cinema';
-  if (hash === '#/guide' || path.endsWith('/guide')) return 'guide';
+  if (isGuideHash(hash) || path.endsWith('/guide')) return 'guide';
   return 'home';
 }
 
@@ -64,12 +68,16 @@ export function App() {
     if (restartStage) {
       setStageRestartSignal((n) => n + 1);
     }
+    // Back/Forward may restore a guide section before this navigation's deferred scroll runs.
+    const destination = window.location.href;
     if (sectionId) {
       setTimeout(() => {
+        if (window.location.href !== destination) return;
         document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
       }, 40);
     } else {
       requestAnimationFrame(() => {
+        if (window.location.href !== destination) return;
         window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
         document.documentElement.scrollTop = 0;
       });
@@ -161,7 +169,7 @@ export function App() {
       {route === 'home' && <BrowserEdgeWave isDark={isDark} onSelectAnchor={handleEdgeAnchor} />}
 
       {route === 'guide' ? (
-        <GuidePage onBackHome={() => navigate('home')} />
+        <GuidePage onBackHome={() => navigate('home')} hashRoute={isGuideHash(window.location.hash)} />
       ) : (
         <HomePage
           siteDark={isDark}

@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react';
 import { ArrowLeft, Download } from 'lucide-react';
 
 const DOWNLOAD_URL =
@@ -5,6 +6,7 @@ const DOWNLOAD_URL =
 
 interface GuidePageProps {
   onBackHome: () => void;
+  hashRoute: boolean;
 }
 
 const GUIDE_SECTIONS = [
@@ -17,7 +19,16 @@ const GUIDE_SECTIONS = [
   { id: 'engineering', title: '工程架构与透明规格' },
 ];
 
-export function GuidePage({ onBackHome }: GuidePageProps) {
+export function GuidePage({ onBackHome, hashRoute }: GuidePageProps) {
+  // Keep the route in the fragment on GitHub Pages. Matching IDs preserve native anchor navigation.
+  const sectionId = (id: string) => (hashRoute ? `/guide/${id}` : id);
+
+  // A direct link or history traversal can target a section before React mounts it.
+  useLayoutEffect(() => {
+    const id = window.location.hash.slice(1);
+    if (id) document.getElementById(id)?.scrollIntoView({ behavior: 'instant' });
+  }, []);
+
   return (
     <main className="mx-auto max-w-[1060px] px-6 py-14 sm:py-20">
       <div className="mb-10 flex flex-wrap items-center justify-between gap-4 border-b hairline pb-7">
@@ -59,7 +70,7 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
             {GUIDE_SECTIONS.map((s) => (
               <a
                 key={s.id}
-                href={`#${s.id}`}
+                href={`#${sectionId(s.id)}`}
                 className="block rounded-md px-2.5 py-1.5 text-[13px] text-[var(--text-secondary)] transition-colors hover:bg-slate-500/10 hover:text-[var(--text-primary)]"
               >
                 {s.title}
@@ -71,7 +82,7 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
         {/* Guide Content */}
         <div className="space-y-12 md:col-span-9">
           {/* 1. Wake & Dock */}
-          <section id="wake" className="scroll-mt-20">
+          <section id={sectionId('wake')} className="scroll-mt-20">
             <h2 className="text-lg font-medium text-[var(--text-primary)]">1. 唤醒、停靠与浏览</h2>
             <div className="mt-4 divide-y hairline rounded-xl border hairline text-[13.5px]">
               <GuideRow
@@ -98,7 +109,7 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
           </section>
 
           {/* 2. Favorite, Copy, Delete */}
-          <section id="gestures" className="scroll-mt-20">
+          <section id={sectionId('gestures')} className="scroll-mt-20">
             <h2 className="text-lg font-medium text-[var(--text-primary)]">2. 收藏、复制与精准删除</h2>
             <div className="mt-4 divide-y hairline rounded-xl border hairline text-[13.5px]">
               <GuideRow
@@ -136,7 +147,7 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
           </section>
 
           {/* 3. Blind Search & Terminal */}
-          <section id="search" className="scroll-mt-20">
+          <section id={sectionId('search')} className="scroll-mt-20">
             <h2 className="text-lg font-medium text-[var(--text-primary)]">3. 拼音盲打与终端直达</h2>
             <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
               展开光波后无需点击搜索框、无需切换中文输入法，直接敲击键盘即可实时筛选或拉起终端；按 <kbd className="kbd-chip">Enter</kbd> 执行，<kbd className="kbd-chip">Esc</kbd> 清空退出。
@@ -183,7 +194,7 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
           </section>
 
           {/* 4. Drag & Drop */}
-          <section id="drop" className="scroll-mt-20">
+          <section id={sectionId('drop')} className="scroll-mt-20">
             <h2 className="text-lg font-medium text-[var(--text-primary)]">4. 拖放文件归档</h2>
             <div className="mt-4 divide-y hairline rounded-xl border hairline text-[13.5px]">
               <GuideRow
@@ -207,7 +218,7 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
           </section>
 
           {/* 5. Celestial Orb (Live Explorer Steward) */}
-          <section id="orb" className="scroll-mt-20">
+          <section id={sectionId('orb')} className="scroll-mt-20">
             <h2 className="text-lg font-medium text-[var(--text-primary)]">5. 在场星环（已开窗口管家）</h2>
             <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
               与历史光波并行的独立模块：实时接管桌面当前所有已打开的文件资源管理器窗口，可在托盘自由开关。
@@ -242,7 +253,7 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
           </section>
 
           {/* 6. Tray, Portable & Uninstall (Single backslashes verified!) */}
-          <section id="portable" className="scroll-mt-20">
+          <section id={sectionId('portable')} className="scroll-mt-20">
             <h2 className="text-lg font-medium text-[var(--text-primary)]">6. 托盘组装、便携数据与卸载</h2>
             <div className="mt-4 divide-y hairline rounded-xl border hairline text-[13.5px]">
               <GuideRow
@@ -265,7 +276,7 @@ export function GuidePage({ onBackHome }: GuidePageProps) {
           </section>
 
           {/* 7. Engineering Transparency (Moved here cleanly from homepage) */}
-          <section id="engineering" className="scroll-mt-20">
+          <section id={sectionId('engineering')} className="scroll-mt-20">
             <h2 className="text-lg font-medium text-[var(--text-primary)]">7. 工程架构与透明规格</h2>
             <div className="mt-4 divide-y hairline rounded-xl border hairline text-[13.5px]">
               <GuideRow
