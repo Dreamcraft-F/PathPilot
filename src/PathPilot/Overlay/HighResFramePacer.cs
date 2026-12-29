@@ -18,14 +18,19 @@ internal sealed class HighResFramePacer : IDisposable
 
     private volatile bool _running = true;
     private volatile bool _highFreq = true;
+    private volatile bool _paused;
     private int _frameQueued;
 
-    private const double ActiveIntervalMs = 12.5;   // 80.0 fps（240Hz/3 整数倍无撕裂抖动）
-    private const double DormantIntervalMs = 33.333; // 30.0 fps（240Hz/8 & 60Hz/2 整数倍，静息呼吸丝滑且极低功耗）
+    private readonly double _activeIntervalMs;
+    private readonly double _dormantIntervalMs;
+    private const uint WaitInfinite = 0xFFFFFFFF;
 
-    public HighResFramePacer(IntPtr targetHwnd)
+    public HighResFramePacer(IntPtr targetHwnd, double activeFps = 80.0, double dormantFps = 30.0, bool startPaused = false)
     {
         _targetHwnd = targetHwnd;
+        _paused = startPaused;
+        _activeIntervalMs = 1000.0 / Math.Clamp(activeFps, 15.0, 120.0);
+        _dormantIntervalMs = 1000.0 / Math.Clamp(dormantFps, 10.0, 60.0);
         _timerHandle = NativeMethods.CreateWaitableTimerEx(
             IntPtr.Zero,
             null,
@@ -62,8 +67,19 @@ internal sealed class HighResFramePacer : IDisposable
         }
     }
 
+    public void SetPaused(bool paused)
+    {
+        if (_paused == paused) return;
+        _paused = paused;
+        if (!paused && _wakeEvent != IntPtr.Zero)
+        {
+            NativeMethods.SetEvent(_wakeEvent);
+        }
+    }
+
     public void WakeNow()
     {
+        _paused = false;
         _highFreq = true;
         if (_wakeEvent != IntPtr.Zero)
         {
@@ -82,12 +98,28 @@ internal sealed class HighResFramePacer : IDisposable
     private void Loop()
     {
         var handles = new[] { _timerHandle, _wakeEvent };
+        var wakeHandles = new[] { _wakeEvent };
         var sw = Stopwatch.StartNew();
         var nextDeadlineMs = sw.Elapsed.TotalMilliseconds;
 
         while (_running)
         {
-            var intervalMs = _highFreq ? ActiveIntervalMs : DormantIntervalMs;
+            if (_paused)
+            {
+                if (_wakeEvent != IntPtr.Zero)
+                {
+                    NativeMethods.WaitForMultipleObjects(1, wakeHandles, false, WaitInfinite);
+                }
+                else
+                {
+                    Thread.Sleep(100);
+                }
+                if (!_running) break;
+                nextDeadlineMs = sw.Elapsed.TotalMilliseconds;
+                continue;
+            }
+
+            var intervalMs = _highFreq ? _activeIntervalMs : _dormantIntervalMs;
             var nowMs = sw.Elapsed.TotalMilliseconds;
             if (nextDeadlineMs < nowMs - intervalMs * 2)
             {

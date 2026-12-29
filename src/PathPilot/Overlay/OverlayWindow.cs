@@ -46,6 +46,7 @@ public sealed class OverlayWindow : WinForms.Form
     private bool _lastPointerCursor;
     private bool _isClickThroughApplied = true;
     private bool _isClosed;
+    private bool _isEnabled = true;
 
     // 全幅与紧凑态双几何（单一物理像素真源，保证收缩/展开边缘 0px 子像素对齐）
     private double _dpiX = 1.0;
@@ -63,6 +64,8 @@ public sealed class OverlayWindow : WinForms.Form
 
     public bool AutoAdaptiveTheme { get; set; } = true;
     public FileDropAction DefaultDropAction { get; set; } = FileDropAction.Move;
+    public Func<bool>? IsSuppressed { get; set; }
+    public bool IsWaveExpanded => _isEnabled && _renderer.IsExpanded;
 
     public event Action<string>? PathJumpRequested;
     public event Action<string, WaveShellCommand>? ShellCommandRequested;
@@ -103,9 +106,6 @@ public sealed class OverlayWindow : WinForms.Form
         AllowDrop = true;
         Size = new System.Drawing.Size(1, 1);
 
-        MouseDown += OnOverlayMouseDown;
-        MouseUp += OnOverlayMouseUp;
-        MouseWheel += OnOverlayMouseWheel;
         DragEnter += OnDragEnterOrOver;
         DragOver += OnDragEnterOrOver;
         DragLeave += (_, _) => _isDraggingFile = false;
@@ -127,9 +127,12 @@ public sealed class OverlayWindow : WinForms.Form
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
         // 立刻采样背景并提交首帧（含启动欢迎涟漪），由高精度硬件节拍器驱动 80fps 交互 / 30fps 休眠
-        SampleBackdropNow();
-        RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas);
-        _framePacer = new HighResFramePacer(Handle);
+        _framePacer = new HighResFramePacer(Handle, activeFps: 80.0, dormantFps: 30.0, startPaused: !_isEnabled);
+        if (_isEnabled)
+        {
+            SampleBackdropNow();
+            RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas);
+        }
     }
 
     protected override void OnFormClosed(WinForms.FormClosedEventArgs e)
@@ -176,13 +179,19 @@ public sealed class OverlayWindow : WinForms.Form
             return;
         }
 
-        // 高精度硬件节拍器帧回调（零分配 PostMessage，彻底消除无 WPF 窗口时跌落到 28.5fps 顿挫）
+        // 高精度硬件节拍器帧回调（渲染完毕后再释放单帧在途锁，绝不堆积帧消息拖慢输入）
         if (m.Msg == NativeMethods.WM_APP_FRAME_TICK)
         {
-            _framePacer?.AcknowledgeFrame();
-            if (!_isClosed)
+            try
             {
-                StepAndRenderFrame(_clock.Elapsed.TotalSeconds);
+                if (!_isClosed && _isEnabled)
+                {
+                    StepAndRenderFrame(_clock.Elapsed.TotalSeconds);
+                }
+            }
+            finally
+            {
+                _framePacer?.AcknowledgeFrame();
             }
             m.Result = IntPtr.Zero;
             return;
@@ -198,6 +207,11 @@ public sealed class OverlayWindow : WinForms.Form
         // 选择性鼠标穿透：仅边缘热区与展开后的光波/支脉区域接管鼠标，其余全部返回 HTTRANSPARENT
         if (m.Msg == NativeMethods.WM_NCHITTEST)
         {
+            if (!_isEnabled)
+            {
+                m.Result = (IntPtr)NativeMethods.HTTRANSPARENT;
+                return;
+            }
             var physX = (short)(m.LParam.ToInt64() & 0xFFFF);
             var physY = (short)((m.LParam.ToInt64() >> 16) & 0xFFFF);
             var localDipX = (physX - _fullPhysLeft) / _dpiX;
@@ -212,7 +226,87 @@ public sealed class OverlayWindow : WinForms.Form
             return;
         }
 
+        // 原生 WndProc 直收鼠标左/中/右/滚轮，彻底绕过 WinForms Size=(1,1) 与非激活窗口事件丢失
+        if (m.Msg == NativeMethods.WM_LBUTTONDOWN && _isEnabled)
+        {
+            UpdatePointerFromGlobalCursor(draggingFile: false);
+            var target = _renderer.HandleLeftClick();
+            if (!string.IsNullOrEmpty(target))
+            {
+                SetHighFreqMode(true);
+                PathJumpRequested?.Invoke(target);
+            }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (m.Msg == NativeMethods.WM_MBUTTONDOWN && _isEnabled)
+        {
+            UpdatePointerFromGlobalCursor(draggingFile: false);
+            TriggerCopyCurrentTarget();
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (m.Msg == NativeMethods.WM_RBUTTONUP && _isEnabled)
+        {
+            UpdatePointerFromGlobalCursor(draggingFile: false);
+            var node = _renderer.HandleRightClick();
+            if (node != null)
+            {
+                SetHighFreqMode(true);
+                FavoriteToggleRequested?.Invoke(node);
+            }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (m.Msg == NativeMethods.WM_MOUSEWHEEL && _isEnabled)
+        {
+            var delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+            if (delta != 0)
+            {
+                _renderer.HandleWheel(delta);
+                SetHighFreqMode(true);
+            }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
         base.WndProc(ref m);
+    }
+
+    public void SetModuleEnabled(bool enabled)
+    {
+        if (_isClosed || _isEnabled == enabled) return;
+        _isEnabled = enabled;
+
+        if (!enabled)
+        {
+            _isDraggingFile = false;
+            _renderer.ClearSearch();
+            _renderer.CancelSelectAll();
+            _renderer.UpdatePointer(-999f, -999f, false, false, false);
+            SetClickThrough(true);
+            _framePacer?.SetPaused(true);
+            _fullSurface.Release();
+            if (IsHandleCreated)
+            {
+                var canvas = _compactSurface.BeginFrame(_compactPhysW, _compactPhysH);
+                if (canvas != null)
+                {
+                    canvas.Clear(SkiaSharp.SKColors.Transparent);
+                    _compactSurface.Present(Handle, _compactPhysLeft, _compactPhysTop);
+                }
+            }
+            return;
+        }
+
+        _lastSeconds = _clock.Elapsed.TotalSeconds;
+        _lastBackdropSampleSeconds = -10;
+        RefreshGeometry();
+        _framePacer?.SetPaused(false);
+        _framePacer?.WakeNow();
     }
 
     public void ApplyDockGeometry()
@@ -221,6 +315,7 @@ public sealed class OverlayWindow : WinForms.Form
         _lastBackdropSampleSeconds = -10;
         _pendingForegroundSampleAt = -1;
 
+        if (!_isEnabled) return;
         if (IsHandleCreated && !_isClosed)
         {
             SetHighFreqMode(true);
@@ -239,30 +334,48 @@ public sealed class OverlayWindow : WinForms.Form
         _dpiX = scale;
         _dpiY = scale;
 
-        // 直接使用 WPF SystemParameters.WorkArea（已按主屏 DPI 换算）保证与主屏任务栏完美贴合
-        var work = SystemParameters.WorkArea;
-        double fullDipLeft, fullDipTop;
-
-        if (_renderer.Dock == DockEdge.Right)
+        // 直接从 Win32 主显示器物理工作区获取精准坐标，彻底规避缩放倍率热切换时 WPF 缓存工作区滞后
+        double workLeftDip, workTopDip, workWidthDip, workHeightDip;
+        var hMon = NativeMethods.MonitorFromPoint(new NativeMethods.POINT { X = 0, Y = 0 }, NativeMethods.MONITOR_DEFAULTTOPRIMARY);
+        var mi = new NativeMethods.MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+        if (hMon != IntPtr.Zero && NativeMethods.GetMonitorInfo(hMon, ref mi) &&
+            mi.rcWork.Right > mi.rcWork.Left && mi.rcWork.Bottom > mi.rcWork.Top)
         {
-            _fullDipW = Math.Min(RightDockBandWidth, work.Width * 0.55);
-            _fullDipH = work.Height;
-            fullDipLeft = work.Right - _fullDipW;
-            fullDipTop = work.Top;
-        }
-        else if (_renderer.Dock == DockEdge.Left)
-        {
-            _fullDipW = Math.Min(RightDockBandWidth, work.Width * 0.55);
-            _fullDipH = work.Height;
-            fullDipLeft = work.Left;
-            fullDipTop = work.Top;
+            workLeftDip = mi.rcWork.Left / _dpiX;
+            workTopDip = mi.rcWork.Top / _dpiY;
+            workWidthDip = (mi.rcWork.Right - mi.rcWork.Left) / _dpiX;
+            workHeightDip = (mi.rcWork.Bottom - mi.rcWork.Top) / _dpiY;
         }
         else
         {
-            _fullDipW = work.Width;
-            _fullDipH = Math.Min(BottomDockBandHeight, work.Height * 0.45);
-            fullDipLeft = work.Left;
-            fullDipTop = work.Bottom - _fullDipH;
+            var work = SystemParameters.WorkArea;
+            workLeftDip = work.Left;
+            workTopDip = work.Top;
+            workWidthDip = work.Width;
+            workHeightDip = work.Height;
+        }
+
+        double fullDipLeft, fullDipTop;
+        if (_renderer.Dock == DockEdge.Right)
+        {
+            _fullDipW = Math.Min(RightDockBandWidth, workWidthDip * 0.55);
+            _fullDipH = workHeightDip;
+            fullDipLeft = workLeftDip + workWidthDip - _fullDipW;
+            fullDipTop = workTopDip;
+        }
+        else if (_renderer.Dock == DockEdge.Left)
+        {
+            _fullDipW = Math.Min(RightDockBandWidth, workWidthDip * 0.55);
+            _fullDipH = workHeightDip;
+            fullDipLeft = workLeftDip;
+            fullDipTop = workTopDip;
+        }
+        else
+        {
+            _fullDipW = workWidthDip;
+            _fullDipH = Math.Min(BottomDockBandHeight, workHeightDip * 0.45);
+            fullDipLeft = workLeftDip;
+            fullDipTop = workTopDip + workHeightDip - _fullDipH;
         }
 
         _fullPhysLeft = (int)Math.Round(fullDipLeft * _dpiX);
@@ -302,6 +415,12 @@ public sealed class OverlayWindow : WinForms.Form
         else
             exStyle &= ~NativeMethods.WS_EX_TRANSPARENT;
         NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, exStyle);
+        NativeMethods.SetWindowPos(
+            Handle,
+            IntPtr.Zero,
+            0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER |
+            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
         _isClickThroughApplied = clickThrough;
     }
 
@@ -319,7 +438,10 @@ public sealed class OverlayWindow : WinForms.Form
             if (_isClosed) return;
             RefreshGeometry();
             _lastBackdropSampleSeconds = -10;
-            RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas || _isDraggingFile);
+            if (_isEnabled)
+            {
+                RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas || _isDraggingFile);
+            }
         });
     }
 
@@ -338,10 +460,15 @@ public sealed class OverlayWindow : WinForms.Form
             _renderer.SetDragDropVerb(effectiveAction == FileDropAction.Copy ? "复制" : "移动");
         }
 
+        var suppressed = IsSuppressed?.Invoke() == true;
         var pointerInteractive = false;
         var cursorNearEdge = false;
 
-        if (NativeMethods.GetCursorPos(out var pt) && _fullDipW > 1 && _fullDipH > 1)
+        if (suppressed)
+        {
+            _renderer.UpdatePointer(-999f, -999f, false, false, false);
+        }
+        else if (NativeMethods.GetCursorPos(out var pt) && _fullDipW > 1 && _fullDipH > 1)
         {
             var localX = (pt.X - _fullPhysLeft) / _dpiX;
             var localY = (pt.Y - _fullPhysTop) / _dpiY;
@@ -353,8 +480,8 @@ public sealed class OverlayWindow : WinForms.Form
                 (float)localX, (float)localY, (float)_fullDipW, (float)_fullDipH);
         }
 
-        // 拖动真实文件进入边缘感应区或展开区时，立刻关闭穿透让 OLE 接管 DragOver/Drop
-        SetClickThrough(!pointerInteractive && !_isDraggingFile);
+        // 拖动真实文件进入边缘感应区或展开区时，立刻关闭穿透让 OLE 接管 DragOver/Drop；模块 B 展开期间始终穿透退让
+        SetClickThrough(suppressed || (!pointerInteractive && !_isDraggingFile));
 
         // 背景折射采样：前台切换窗口时 80ms 内即时单次 BitBlt 采样；静止停留时每 1s 兜底一次
         if (AutoAdaptiveTheme && !_renderer.IsExpanded && _fullPhysW > 1 && _fullPhysH > 1)
@@ -474,42 +601,6 @@ public sealed class OverlayWindow : WinForms.Form
         canvas.Restore();
 
         surface.Present(Handle, dstLeft, dstTop);
-    }
-
-    private void OnOverlayMouseDown(object? sender, WinForms.MouseEventArgs e)
-    {
-        if (e.Button == WinForms.MouseButtons.Left)
-        {
-            var target = _renderer.HandleLeftClick();
-            if (!string.IsNullOrEmpty(target))
-            {
-                SetHighFreqMode(true);
-                PathJumpRequested?.Invoke(target);
-            }
-        }
-        else if (e.Button == WinForms.MouseButtons.Middle)
-        {
-            TriggerCopyCurrentTarget();
-        }
-    }
-
-    private void OnOverlayMouseUp(object? sender, WinForms.MouseEventArgs e)
-    {
-        if (e.Button == WinForms.MouseButtons.Right)
-        {
-            var node = _renderer.HandleRightClick();
-            if (node != null)
-            {
-                SetHighFreqMode(true);
-                FavoriteToggleRequested?.Invoke(node);
-            }
-        }
-    }
-
-    private void OnOverlayMouseWheel(object? sender, WinForms.MouseEventArgs e)
-    {
-        _renderer.HandleWheel(e.Delta);
-        SetHighFreqMode(true);
     }
 
     private FileDropAction ResolveEffectiveDropAction()

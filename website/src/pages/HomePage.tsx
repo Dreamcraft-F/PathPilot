@@ -225,7 +225,7 @@ export function HomePage({
                 className="text-[44px] font-semibold leading-none tracking-[-0.03em] sm:text-[56px]"
                 style={{ color: 'var(--accent-gold)' }}
               >
-                5.73<span className="ml-1 text-[22px] font-normal sm:text-[26px]">MB</span>
+                5.84<span className="ml-1 text-[22px] font-normal sm:text-[26px]">MB</span>
               </div>
               <div className="mt-3 text-[15px] text-[var(--text-secondary)]">绿色便携</div>
             </div>
@@ -256,28 +256,28 @@ export function HomePage({
           <div className="grid gap-12 sm:grid-cols-3">
             <div>
               <h3 className="text-[20px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">
-                自然聚拢
+                光波记忆
               </h3>
               <p className="mt-3 text-[15px] leading-[1.7] text-[var(--text-secondary)]">
-                同工作区路径，自动收敛为流动丝脉。
+                同工作区路径收敛为流动丝脉，三边停靠轻拖归档。
               </p>
             </div>
 
             <div>
               <h3 className="text-[20px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">
-                不离键盘
+                在场星环
               </h3>
               <p className="mt-3 text-[15px] leading-[1.7] text-[var(--text-secondary)]">
-                拼音直搜、原地终端与一键清净。
+                3D 星环透视已开资源管理器，拖拽双星左右 50/50 并排。
               </p>
             </div>
 
             <div>
               <h3 className="text-[20px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">
-                随处安放
+                按需组装
               </h3>
               <p className="mt-3 text-[15px] leading-[1.7] text-[var(--text-secondary)]">
-                左、底、右三边停靠，轻拖即归档。
+                光波与星环独立开关，拼音盲打与原地终端不离键盘。
               </p>
             </div>
           </div>

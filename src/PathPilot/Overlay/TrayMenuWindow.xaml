@@ -20,8 +20,27 @@
         </Border.Effect>
 
         <StackPanel>
-            <!-- Row 1: 停靠边缘 -->
+            <!-- Row 0: 启用模块（构造者正交组装：活体光波 / 在场星环） -->
             <Grid Margin="0,2,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LblModules" Text="启用模块" FontSize="12.5" VerticalAlignment="Center" />
+                <Border x:Name="ModulesPillTrack" Grid.Column="1" HorizontalAlignment="Right" CornerRadius="7" Padding="2">
+                    <StackPanel Orientation="Horizontal">
+                        <Border x:Name="BtnModWave" CornerRadius="5" Padding="10,4" Cursor="Hand" MouseLeftButtonDown="OnModWaveClick">
+                            <TextBlock x:Name="TxtModWave" Text="光波" FontSize="12" />
+                        </Border>
+                        <Border x:Name="BtnModOrb" CornerRadius="5" Padding="10,4" Margin="2,0,0,0" Cursor="Hand" MouseLeftButtonDown="OnModOrbClick">
+                            <TextBlock x:Name="TxtModOrb" Text="星环" FontSize="12" />
+                        </Border>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Row 1: 停靠边缘 -->
+            <Grid Margin="0,0,0,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
