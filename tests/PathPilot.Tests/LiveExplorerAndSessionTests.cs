@@ -312,4 +312,53 @@ public sealed class LiveExplorerAndSessionTests
         Assert.NotEqual(splitPair!.Value.Left.Hwnd, splitPair.Value.Right.Hwnd);
         Assert.False(renderer.IsOpen);
     }
+
+    [Fact]
+    public void CelestialOrbRenderer_KeyboardDeleteAfterOrbitStep_ClosesPreviewWindowNotStationaryMouseStar()
+    {
+        using var renderer = new CelestialOrbRenderer();
+        var winA = LiveExplorerWindow.Create(new IntPtr(301), @"D:\Workspace\Projects\Alpha");
+        var winB = LiveExplorerWindow.Create(new IntPtr(302), @"D:\Workspace\Projects\Beta");
+        renderer.SetLiveState(new[] { winA, winB });
+        renderer.Open();
+
+        using var surface = SKSurface.Create(new SKImageInfo(1440, 900, SKColorType.Bgra8888, SKAlphaType.Premul));
+        Assert.NotNull(surface);
+        for (var i = 0; i < 45; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        renderer.Render(surface!.Canvas, 1440f, 900f);
+
+        // 将静止鼠标停在后排星点 B 所在位置
+        float cx = 720f;
+        float cy = 900f * 0.615f;
+        float radius = 485f;
+        float pitch = 0.22f;
+        float fov = 1320f;
+        float angB = MathF.PI * 0.5f - 0.12f + MathF.PI;
+        var x0 = MathF.Cos(angB) * radius;
+        var z0 = MathF.Sin(angB) * radius;
+        var y1 = z0 * MathF.Sin(pitch);
+        var z1 = z0 * MathF.Cos(pitch);
+        var persp = fov / (fov - z1);
+        var backX = cx + x0 * persp;
+        var backY = cy + y1 * persp;
+
+        renderer.UpdatePointer(backX, backY, inside: true);
+        renderer.Step(1f / 60f, 1440f, 900f, out _);
+        renderer.Render(surface.Canvas, 1440f, 900f);
+
+        // 按方向键旋转 180°，鼠标保持静止：此时 B 转到前排成为中央预览窗口，而 A 转到了静止鼠标正下方
+        renderer.StepOrbitByKey(1);
+        for (var i = 0; i < 120; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        renderer.Render(surface.Canvas, 1440f, 900f);
+
+        // 键盘 Delete (preferHover: false) 必须精准关闭中央预览展示的 B，绝不误关静止鼠标下的 A
+        var deleteTarget = renderer.ResolveCloseTarget(out _, out _, preferHover: false);
+        Assert.NotNull(deleteTarget);
+        Assert.Equal(winB.Hwnd, deleteTarget!.Hwnd);
+
+        // 鼠标中键 (preferHover: true) 则仍尊重鼠标指针正下方的星点 A
+        var middleClickTarget = renderer.ResolveCloseTarget(out _, out _, preferHover: true);
+        Assert.NotNull(middleClickTarget);
+        Assert.Equal(winA.Hwnd, middleClickTarget!.Hwnd);
+    }
 }

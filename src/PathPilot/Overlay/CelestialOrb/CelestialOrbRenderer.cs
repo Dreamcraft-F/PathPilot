@@ -532,18 +532,20 @@ public sealed class CelestialOrbRenderer : IDisposable
         _dragTargetWinKey = null;
     }
 
-    public LiveExplorerWindow? ResolveCloseTarget(out float originX, out float originY)
+    public LiveExplorerWindow? ResolveCloseTarget(out float originX, out float originY, bool preferHover = true)
     {
         originX = _lastW * 0.5f;
         originY = _lastH * 0.5f;
         if (!_isOpen || _windows.Count == 0) return null;
 
-        UpdateHitTest();
-
         LiveExplorerWindow? target = null;
-        if (_hoveredWinKey != null)
+        if (preferHover)
         {
-            target = _windows.FirstOrDefault(w => w.Key == _hoveredWinKey);
+            UpdateHitTest();
+            if (_hoveredWinKey != null)
+            {
+                target = _windows.FirstOrDefault(w => w.Key == _hoveredWinKey);
+            }
         }
         target ??= GetActiveWindow();
 

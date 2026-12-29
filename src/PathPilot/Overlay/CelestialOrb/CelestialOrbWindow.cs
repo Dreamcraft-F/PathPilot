@@ -372,7 +372,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
         _dispatcher.BeginInvoke(() =>
         {
             if (_isClosed || !_renderer.IsOpen) return;
-            TriggerCloseTarget();
+            TriggerCloseTarget(preferHover: false);
         });
     }
 
@@ -955,7 +955,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
     {
         if (!_isEnabled) return;
         WakePacer();
-        TriggerCloseTarget();
+        TriggerCloseTarget(preferHover: true);
     }
 
     private void ReleaseMouseCaptureSafe()
@@ -968,9 +968,9 @@ public sealed class CelestialOrbWindow : WinForms.Form
         finally { _releasingCaptureInternally = false; }
     }
 
-    private void TriggerCloseTarget()
+    private void TriggerCloseTarget(bool preferHover)
     {
-        var target = _renderer.ResolveCloseTarget(out var ox, out var oy);
+        var target = _renderer.ResolveCloseTarget(out var ox, out var oy, preferHover);
         if (target == null) return;
         _renderer.SpawnReturnPearlToCenter(ox, oy);
         WindowCloseRequested?.Invoke(target);
