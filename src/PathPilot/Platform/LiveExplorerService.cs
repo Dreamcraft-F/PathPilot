@@ -166,12 +166,7 @@ public sealed class LiveExplorerService
         {
             try
             {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "explorer.exe",
-                    Arguments = $"\"{path}\"",
-                    UseShellExecute = true
-                });
+                Process.Start(JumpRouter.BuildLaunchStartInfo(path));
                 opened++;
                 if (opened < validPaths.Count)
                 {

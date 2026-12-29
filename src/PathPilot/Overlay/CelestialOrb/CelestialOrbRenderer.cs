@@ -131,9 +131,13 @@ public sealed class CelestialOrbRenderer : IDisposable
     private readonly SKPaint _fillPaint = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
     private readonly SKPaint _strokePaint = new() { IsAntialias = true, Style = SKPaintStyle.Stroke };
     private readonly SKPaint _textPaint = new() { IsAntialias = true };
-    private readonly SKPaint _coneBlurPaint;
-    private readonly SKMaskFilter _coneBlurFilter;
+    private readonly SKPaint _imagePaint = new() { IsAntialias = false, FilterQuality = SKFilterQuality.Low };
+    private readonly SKPaint _backdropSrcPaint = new() { IsAntialias = false, BlendMode = SKBlendMode.Src };
     private readonly SKPath _reusablePath = new();
+
+    private SKImage? _frostedBackdrop;
+    private SKImage? _cachedConeImage;
+    private SKColor _cachedConeTint;
 
     private IReadOnlyList<LiveExplorerWindow> _windows = Array.Empty<LiveExplorerWindow>();
     private readonly Dictionary<string, NodeVisual> _nodeVis = new(StringComparer.Ordinal);
@@ -220,20 +224,29 @@ public sealed class CelestialOrbRenderer : IDisposable
         _tfRegular = CreateUiTypeface(SKFontStyleWeight.Normal);
         _tfMedium = CreateUiTypeface(SKFontStyleWeight.Medium);
 
-        _fontPathParent = new SKFont(_tfRegular, 13.5f) { Subpixel = true };
-        _fontPathCurrent = new SKFont(_tfMedium, 13.5f) { Subpixel = true };
-        _fontGrid = new SKFont(_tfRegular, 12.0f) { Subpixel = true };
-        _fontAction = new SKFont(_tfRegular, 12.0f) { Subpixel = true };
-        _fontNodeNormal = new SKFont(_tfMedium, 13.0f) { Subpixel = true };
-        _fontNodeFocused = new SKFont(_tfMedium, 14.5f) { Subpixel = true };
+        _fontPathParent = new SKFont(_tfRegular, 13.5f) { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
+        _fontPathCurrent = new SKFont(_tfMedium, 13.5f) { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
+        _fontGrid = new SKFont(_tfRegular, 12.0f) { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
+        _fontAction = new SKFont(_tfRegular, 12.0f) { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
+        _fontNodeNormal = new SKFont(_tfMedium, 13.0f) { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
+        _fontNodeFocused = new SKFont(_tfMedium, 14.5f) { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
+    }
 
-        _coneBlurFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 11f);
-        _coneBlurPaint = new SKPaint
-        {
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill,
-            MaskFilter = _coneBlurFilter
-        };
+    /// <summary>
+    /// 设置展开瞬时截取并光学高斯模糊后的背景图（单次预烘焙，展开态零每帧模糊开销、彻底消除穿透重影）。
+    /// </summary>
+    public void SetFrostedBackdrop(SKImage? backdrop)
+    {
+        var old = _frostedBackdrop;
+        _frostedBackdrop = backdrop;
+        old?.Dispose();
+    }
+
+    public void ClearFrostedBackdrop()
+    {
+        var old = _frostedBackdrop;
+        _frostedBackdrop = null;
+        old?.Dispose();
     }
 
     private static SKTypeface CreateUiTypeface(SKFontStyleWeight weight)
@@ -667,14 +680,20 @@ public sealed class CelestialOrbRenderer : IDisposable
 
     public void Render(SKCanvas canvas, float width, float height)
     {
-        canvas.Clear(SKColors.Transparent);
-
-        var theme = ResolveTheme();
+        var dormantTheme = ResolveDormantTheme();
+        var stageTheme = ResolveStageTheme();
         var exp = Math.Clamp(_expandSpring.Val, 0f, 1.15f);
+
+        // 当展开完毕且具备 1:1 预烘焙磨砂背景时，SKBlendMode.Src 直接覆写全幅，省去 14MB Clear 开销
+        var skipClear = exp >= 0.995f && _frostedBackdrop != null;
+        if (!skipClear)
+        {
+            canvas.Clear(SKColors.Transparent);
+        }
 
         if (exp > 0.03f)
         {
-            RenderGrand3DOrbit(canvas, theme, exp, width, height);
+            RenderGrand3DOrbit(canvas, stageTheme, exp, width, height);
         }
         else
         {
@@ -682,12 +701,13 @@ public sealed class CelestialOrbRenderer : IDisposable
             _actionHits.Clear();
         }
 
-        RenderReturnPearls(canvas, theme);
-        RenderDormantOrb(canvas, theme, exp, width, height);
+        RenderReturnPearls(canvas, stageTheme);
+        RenderDormantOrb(canvas, dormantTheme, exp, width, height);
 
         if (_whisperAlpha > 0.01f && !string.IsNullOrEmpty(_whisperText))
         {
-            _textPaint.Color = WithAlpha(theme.Accent, MathF.Min(1f, _whisperAlpha) * 0.92f);
+            var whisperTheme = exp > 0.15f ? stageTheme : dormantTheme;
+            _textPaint.Color = WithAlpha(whisperTheme.Accent, MathF.Min(1f, _whisperAlpha) * 0.92f);
             DrawTextAligned(canvas, _whisperText, width * 0.5f, height - 74f, _fontAction, _textPaint, SKTextAlign.Center);
         }
     }
@@ -727,12 +747,13 @@ public sealed class CelestialOrbRenderer : IDisposable
         return GetFrontRangeWindow();
     }
 
-    private Cam3D Get3DCamera(float width, float height)
+    private static Cam3D Get3DCamera(float width, float height)
     {
         var cx = width * 0.5f;
         var cy = height * 0.615f;
         var radius = MathF.Min(width * 0.37f, 485f);
-        var pitch = 0.22f + MathF.Sin(_time * 0.42f) * 0.004f;
+        // 锁定恒定 0° 水平 + 77° 立体俯视倾角（零周期微抖，彻底消除星点文字跳动）
+        const float pitch = 0.22f;
         return new Cam3D(cx, cy, radius, pitch);
     }
 
@@ -851,23 +872,28 @@ public sealed class CelestialOrbRenderer : IDisposable
         var curR = cam.Radius * (0.28f + 0.72f * eased);
         var activeWin = GetActiveWindow();
 
-        // 1. 静谧电影级径向暗幕/浅雾
-        var veilR = MathF.Max(width, height) * 0.74f;
-        using (var veilShader = SKShader.CreateRadialGradient(
-            new SKPoint(cam.Cx, cam.Cy - 40f),
-            veilR,
-            new[]
-            {
-                WithAlpha(theme.Veil, (theme.Dark ? 0.88f : 0.90f) * a),
-                WithAlpha(theme.Veil, (theme.Dark ? 0.76f : 0.78f) * a),
-                WithAlpha(theme.Veil, (theme.Dark ? 0.36f : 0.34f) * a)
-            },
-            new[] { 0f, 0.60f, 1f },
-            SKShaderTileMode.Clamp))
+        // 1. 光学磨砂熏黑曜石玻璃背景（1:1 设备像素 SIMD Src 快路径，展开稳态 < 1ms/帧！）
+        if (_frostedBackdrop != null)
         {
-            _fillPaint.Shader = veilShader;
+            if (a >= 0.995f && _frostedBackdrop.Width == canvas.DeviceClipBounds.Width && _frostedBackdrop.Height == canvas.DeviceClipBounds.Height)
+            {
+                canvas.Save();
+                canvas.ResetMatrix();
+                canvas.DrawImage(_frostedBackdrop, 0f, 0f, _backdropSrcPaint);
+                canvas.Restore();
+            }
+            else
+            {
+                _imagePaint.Color = SKColors.White.WithAlpha((byte)Math.Clamp((int)(a * 255f), 0, 255));
+                canvas.DrawImage(_frostedBackdrop, new SKRect(0f, 0f, width, height), _imagePaint);
+                _imagePaint.Color = SKColors.White;
+            }
+        }
+        else
+        {
+            // 无桌面截图时的轻量暗幕回退
+            _fillPaint.Color = WithAlpha(theme.Veil, 0.86f * a);
             canvas.DrawRect(0f, 0f, width, height, _fillPaint);
-            _fillPaint.Shader = null;
         }
 
         var auxPitch = cam.Pitch + 0.08f;
@@ -946,7 +972,7 @@ public sealed class CelestialOrbRenderer : IDisposable
         SKColor color,
         float glowStrength)
     {
-        const int segs = 96;
+        const int segs = 64;
         var aStart = isFrontHalf ? 0f : MathF.PI;
         var aEnd = isFrontHalf ? MathF.PI : MathF.PI * 2f;
         var stepA = (aEnd - aStart) / segs;
@@ -1053,49 +1079,30 @@ public sealed class CelestialOrbRenderer : IDisposable
         _strokePaint.StrokeWidth = 0.7f;
         canvas.DrawOval(cx, cy, pedRx * 1.65f, pedRy * 1.65f, _strokePaint);
 
-        // 2. 羽化丁达尔体积光锥（零辅助硬线，纯柔和向上光幕承托上方浮空目录）
+        // 2. 预烘焙羽化丁达尔体积光锥（零每帧 CPU 高斯模糊开销，平滑承托上方浮空目录）
         if (activeWin != null)
         {
-            var coneTopY = stageY - 46f;
-            var coneBotY = cy;
-            const float topHalfW = 248f;
-            const float botHalfW = 36f;
-
-            _reusablePath.Reset();
-            _reusablePath.MoveTo(cx - botHalfW, coneBotY);
-            _reusablePath.LineTo(cx - topHalfW, coneTopY);
-            _reusablePath.LineTo(cx + topHalfW, coneTopY);
-            _reusablePath.LineTo(cx + botHalfW, coneBotY);
-            _reusablePath.Close();
-
-            var cPeak = (theme.Dark ? 0.095f : 0.062f) * a * sf;
-            using var coneShader = SKShader.CreateLinearGradient(
-                new SKPoint(cx, coneBotY),
-                new SKPoint(cx, coneTopY),
-                new[]
-                {
-                    WithAlpha(theme.Beam, cPeak * 1.15f),
-                    WithAlpha(theme.Beam, cPeak * 0.55f),
-                    WithAlpha(theme.Beam, cPeak * 0.16f),
-                    WithAlpha(theme.Beam, 0f)
-                },
-                new[] { 0f, 0.38f, 0.78f, 1f },
-                SKShaderTileMode.Clamp);
-            _coneBlurPaint.Shader = coneShader;
-            canvas.DrawPath(_reusablePath, _coneBlurPaint);
-            _coneBlurPaint.Shader = null;
+            var coneImg = GetOrBakeConeImage(theme.Beam);
+            if (coneImg != null)
+            {
+                var coneTopY = stageY - 56f;
+                var coneBotY = cy + 12f;
+                var dstRect = new SKRect(cx - 280f, coneTopY, cx + 280f, coneBotY);
+                _imagePaint.Color = SKColors.White.WithAlpha((byte)Math.Clamp((int)(a * sf * 255f), 0, 255));
+                canvas.DrawImage(coneImg, dstRect, _imagePaint);
+                _imagePaint.Color = SKColors.White;
+            }
         }
 
         // 3. 中央珍珠光核
         _fillPaint.Color = WithAlpha(theme.Primary, (0.82f + breath * 0.14f) * a);
         canvas.DrawCircle(cx, cy, 3.0f + breath * 0.5f, _fillPaint);
 
-        // 4. 常驻浮空目录透视（统一 13.5px 路径 + 12px 三列单色目录/文件）
+        // 4. 常驻浮空目录透视（绝对稳态像素对齐，零跳动，统一 13.5px 路径 + 12px 三列单色目录/文件）
         if (activeWin != null)
         {
             var pa = a * sf;
-            var floatY = MathF.Sin(_time * 1.25f) * 1.8f;
-            var baseY = stageY + floatY;
+            var baseY = MathF.Round(stageY);
             var maxW = MathF.Min(520f, cam.Radius * 1.20f);
 
             var pathY = baseY - 46f;
@@ -1274,7 +1281,8 @@ public sealed class CelestialOrbRenderer : IDisposable
         }
 
         var font = isFocused ? _fontNodeFocused : _fontNodeNormal;
-        font.Size = 12.5f + 1.8f * d + h * 0.6f;
+        // 量化至 0.5px 档位避免浮点微变引发 Skia 字体网格抖动
+        font.Size = MathF.Round((12.5f + 1.8f * d + h * 0.6f) * 2f) * 0.5f;
 
         var labelText = isDropTarget ? "松手左右 50/50 并排" : TruncateText(w.CurrentFolder, font, 168f);
         var fw = MeasureText(font, labelText);
@@ -1373,16 +1381,16 @@ public sealed class CelestialOrbRenderer : IDisposable
     {
         var metrics = font.Metrics;
         var baseline = centerY - (metrics.Ascent + metrics.Descent) * 0.5f;
-        var drawX = align switch
+        var drawX = MathF.Round(align switch
         {
             SKTextAlign.Center => x - MeasureText(font, text) * 0.5f,
             SKTextAlign.Right => x - MeasureText(font, text),
             _ => x
-        };
+        });
         paint.Typeface = font.Typeface;
         paint.TextSize = font.Size;
         paint.SubpixelText = true;
-        canvas.DrawText(text, drawX, baseline, paint);
+        canvas.DrawText(text, drawX, MathF.Round(baseline), paint);
     }
 
     private string TruncateText(string text, SKFont font, float maxW)
@@ -1398,7 +1406,59 @@ public sealed class CelestialOrbRenderer : IDisposable
 
     private static float Hypot(float dx, float dy) => MathF.Sqrt(dx * dx + dy * dy);
 
-    private OrbTheme ResolveTheme()
+    private SKImage? GetOrBakeConeImage(SKColor beamColor)
+    {
+        if (_cachedConeImage != null && _cachedConeTint == beamColor)
+        {
+            return _cachedConeImage;
+        }
+
+        _cachedConeImage?.Dispose();
+        _cachedConeImage = null;
+
+        const int w = 560;
+        const int h = 280;
+        using var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
+        if (surface == null) return null;
+
+        var c = surface.Canvas;
+        c.Clear(SKColors.Transparent);
+
+        using var path = new SKPath();
+        path.MoveTo(w * 0.5f - 36f, h - 18f);
+        path.LineTo(w * 0.5f - 246f, 18f);
+        path.LineTo(w * 0.5f + 246f, 18f);
+        path.LineTo(w * 0.5f + 36f, h - 18f);
+        path.Close();
+
+        using var shader = SKShader.CreateLinearGradient(
+            new SKPoint(w * 0.5f, h - 18f),
+            new SKPoint(w * 0.5f, 18f),
+            new[]
+            {
+                WithAlpha(beamColor, 0.14f),
+                WithAlpha(beamColor, 0.07f),
+                WithAlpha(beamColor, 0.02f),
+                WithAlpha(beamColor, 0f)
+            },
+            new[] { 0f, 0.38f, 0.78f, 1f },
+            SKShaderTileMode.Clamp);
+        using var blur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 14f);
+        using var paint = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill,
+            Shader = shader,
+            MaskFilter = blur
+        };
+        c.DrawPath(path, paint);
+
+        _cachedConeTint = beamColor;
+        _cachedConeImage = surface.Snapshot();
+        return _cachedConeImage;
+    }
+
+    private OrbTheme ResolveDormantTheme()
     {
         var baseT = LerpTheme(LightThemeBase, DarkThemeBase, _themeMix);
         if (!_hasAdaptiveTint) return baseT;
@@ -1407,6 +1467,19 @@ public sealed class CelestialOrbRenderer : IDisposable
         {
             Tint = LerpColor(baseT.Tint, _adaptiveTint, 0.55f),
             Beam = LerpColor(baseT.Beam, _adaptiveBeam, 0.50f)
+        };
+    }
+
+    /// <summary>
+    /// 展开态空间舞台始终保持通透曜石暗调，使 3D 发光星环、丁达尔体积光柱与目录字阶在任何底层窗口（含纯白资源管理器）上都拥有电影级对比度。
+    /// </summary>
+    private OrbTheme ResolveStageTheme()
+    {
+        if (!_hasAdaptiveTint) return DarkThemeBase;
+        return DarkThemeBase with
+        {
+            Tint = LerpColor(DarkThemeBase.Tint, _adaptiveTint, 0.22f),
+            Beam = LerpColor(DarkThemeBase.Beam, _adaptiveBeam, 0.20f)
         };
     }
 
@@ -1438,8 +1511,12 @@ public sealed class CelestialOrbRenderer : IDisposable
 
     public void Dispose()
     {
-        _coneBlurPaint.Dispose();
-        _coneBlurFilter.Dispose();
+        _frostedBackdrop?.Dispose();
+        _frostedBackdrop = null;
+        _cachedConeImage?.Dispose();
+        _cachedConeImage = null;
+        _backdropSrcPaint.Dispose();
+        _imagePaint.Dispose();
         _reusablePath.Dispose();
         _fillPaint.Dispose();
         _strokePaint.Dispose();

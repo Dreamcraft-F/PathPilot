@@ -21,13 +21,15 @@ internal sealed class HighResFramePacer : IDisposable
     private volatile bool _paused;
     private int _frameQueued;
 
-    private const double ActiveIntervalMs = 12.5;   // 80.0 fps（240Hz/3 整数倍无撕裂抖动）
-    private const double DormantIntervalMs = 33.333; // 30.0 fps（240Hz/8 & 60Hz/2 整数倍，静息呼吸丝滑且极低功耗）
+    private readonly double _activeIntervalMs;
+    private readonly double _dormantIntervalMs;
     private const uint WaitInfinite = 0xFFFFFFFF;
 
-    public HighResFramePacer(IntPtr targetHwnd)
+    public HighResFramePacer(IntPtr targetHwnd, double activeFps = 80.0, double dormantFps = 30.0)
     {
         _targetHwnd = targetHwnd;
+        _activeIntervalMs = 1000.0 / Math.Clamp(activeFps, 15.0, 120.0);
+        _dormantIntervalMs = 1000.0 / Math.Clamp(dormantFps, 10.0, 60.0);
         _timerHandle = NativeMethods.CreateWaitableTimerEx(
             IntPtr.Zero,
             null,
@@ -115,7 +117,7 @@ internal sealed class HighResFramePacer : IDisposable
                 continue;
             }
 
-            var intervalMs = _highFreq ? ActiveIntervalMs : DormantIntervalMs;
+            var intervalMs = _highFreq ? _activeIntervalMs : _dormantIntervalMs;
             var nowMs = sw.Elapsed.TotalMilliseconds;
             if (nextDeadlineMs < nowMs - intervalMs * 2)
             {

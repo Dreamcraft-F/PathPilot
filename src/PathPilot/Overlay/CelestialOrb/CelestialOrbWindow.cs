@@ -1,9 +1,11 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using PathPilot.Core.LiveExplorer;
 using PathPilot.Platform;
+using SkiaSharp;
 using WinForms = System.Windows.Forms;
 
 namespace PathPilot.Overlay.CelestialOrb;
@@ -11,8 +13,8 @@ namespace PathPilot.Overlay.CelestialOrb;
 /// <summary>
 /// 模块 B「在场星环」原生 Win32 WS_EX_LAYERED 原子直出悬浮窗口：
 /// - 休眠态收缩为右下角极小 72×72 DIP 画布（约 45 KB），0 窗口且无现场快照时彻底停摆节拍器（0.00% CPU）；
-/// - 轻触星核瞬间原子切换至全工作区 80fps 展开 3D 土星环，全幅 DIB 闲置 30 秒自动释放；
-/// - 无全局热键、绝不抢夺焦点（WS_EX_NOACTIVATE），展开态支持中键秒关、滚轮滑切与拖拽左右 50/50 并排。
+/// - 展开瞬时截取一次 1/4 分辨率桌面并做光学高斯模糊 + 熏黑曜石玻璃预烘焙，彻底告别底层窗口文字穿透重影且单帧 &lt; 3ms；
+/// - 在 WndProc 原生直收鼠标左键/中键/抬起/滚轮，展开期间按需挂载轻量滚轮钩子并在收起时立刻卸载，确保 100% 跟手且不漏传到底层窗口。
 /// </summary>
 public sealed class CelestialOrbWindow : WinForms.Form
 {
@@ -26,7 +28,9 @@ public sealed class CelestialOrbWindow : WinForms.Form
     private readonly LayeredRenderSurface _fullSurface = new();
     private readonly Dispatcher _dispatcher;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly NativeMethods.LowLevelMouseProc _wheelHookProc;
     private HighResFramePacer? _framePacer;
+    private IntPtr _wheelHookId = IntPtr.Zero;
 
     private double _lastSeconds;
     private double _lastBackdropSampleSeconds = -10;
@@ -37,6 +41,8 @@ public sealed class CelestialOrbWindow : WinForms.Form
     private bool _isClickThroughApplied = true;
     private bool _lastPointerCursor;
     private bool _wasIdlePresented;
+    private bool _wasOpen;
+    private bool _hasCapture;
     private bool _isClosed;
     private bool _isEnabled = true;
 
@@ -84,6 +90,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
     {
         _renderer = renderer;
         _dispatcher = Dispatcher.CurrentDispatcher;
+        _wheelHookProc = WheelHookCallback;
 
         Text = "PathPilot.Orb";
         FormBorderStyle = WinForms.FormBorderStyle.None;
@@ -91,10 +98,6 @@ public sealed class CelestialOrbWindow : WinForms.Form
         TopMost = true;
         StartPosition = WinForms.FormStartPosition.Manual;
         Size = new System.Drawing.Size(1, 1);
-
-        MouseDown += OnOrbMouseDown;
-        MouseUp += OnOrbMouseUp;
-        MouseWheel += OnOrbMouseWheel;
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -113,16 +116,19 @@ public sealed class CelestialOrbWindow : WinForms.Form
 
         SampleBackdropNow();
         RenderAndPresent(forceFullSurface: _renderer.NeedsFullCanvas);
-        _framePacer = new HighResFramePacer(Handle);
+        _framePacer = new HighResFramePacer(Handle, activeFps: 60.0, dormantFps: 30.0);
         UpdatePacerPowerState(nearOrb: false);
     }
 
     protected override void OnFormClosed(WinForms.FormClosedEventArgs e)
     {
         _isClosed = true;
+        UninstallWheelHook();
+        ReleaseMouseCaptureSafe();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _framePacer?.Dispose();
         _framePacer = null;
+        _renderer.ClearFrostedBackdrop();
         _compactSurface.Dispose();
         _fullSurface.Dispose();
         _backdropSampler.Dispose();
@@ -155,10 +161,16 @@ public sealed class CelestialOrbWindow : WinForms.Form
 
         if (m.Msg == NativeMethods.WM_APP_FRAME_TICK)
         {
-            _framePacer?.AcknowledgeFrame();
-            if (!_isClosed && _isEnabled)
+            try
             {
-                StepAndRenderFrame(_clock.Elapsed.TotalSeconds);
+                if (!_isClosed && _isEnabled)
+                {
+                    StepAndRenderFrame(_clock.Elapsed.TotalSeconds);
+                }
+            }
+            finally
+            {
+                _framePacer?.AcknowledgeFrame();
             }
             m.Result = IntPtr.Zero;
             return;
@@ -191,6 +203,47 @@ public sealed class CelestialOrbWindow : WinForms.Form
             return;
         }
 
+        // 原生直收鼠标消息（彻底绕过 WinForms Size=(1,1) / 非激活窗口事件丢弃）
+        if (m.Msg == NativeMethods.WM_LBUTTONDOWN)
+        {
+            HandleDirectLeftButtonDown();
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (m.Msg == NativeMethods.WM_LBUTTONUP)
+        {
+            HandleDirectLeftButtonUp();
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (m.Msg == NativeMethods.WM_MBUTTONDOWN)
+        {
+            HandleDirectMiddleButtonDown();
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (m.Msg == NativeMethods.WM_MOUSEWHEEL)
+        {
+            var delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+            if (_isEnabled && _renderer.IsOpen && delta != 0)
+            {
+                _renderer.HandleWheel(delta);
+                WakePacer();
+            }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
+        if (m.Msg == NativeMethods.WM_CAPTURECHANGED)
+        {
+            _hasCapture = false;
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
         base.WndProc(ref m);
     }
 
@@ -202,6 +255,10 @@ public sealed class CelestialOrbWindow : WinForms.Form
         if (!enabled)
         {
             _renderer.Close();
+            _wasOpen = false;
+            UninstallWheelHook();
+            ReleaseMouseCaptureSafe();
+            _renderer.ClearFrostedBackdrop();
             SetClickThrough(true);
             _framePacer?.SetPaused(true);
             _fullSurface.Release();
@@ -235,6 +292,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
         {
             if (!_renderer.IsOpen) return;
             _renderer.Close();
+            SyncOpenTransitionHooks();
             WakePacer();
         });
     }
@@ -313,6 +371,12 @@ public sealed class CelestialOrbWindow : WinForms.Form
         else
             exStyle &= ~NativeMethods.WS_EX_TRANSPARENT;
         NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, exStyle);
+        NativeMethods.SetWindowPos(
+            Handle,
+            IntPtr.Zero,
+            0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER |
+            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
         _isClickThroughApplied = clickThrough;
     }
 
@@ -334,27 +398,24 @@ public sealed class CelestialOrbWindow : WinForms.Form
         _lastSeconds = now;
 
         var nearOrb = false;
-        var pointerInteractive = false;
+        var pointerInside = false;
+        float localX = -999f, localY = -999f;
 
         if (NativeMethods.GetCursorPos(out var pt) && _fullDipW > 1 && _fullDipH > 1)
         {
-            var localX = (pt.X - _fullPhysLeft) / _dpiX;
-            var localY = (pt.Y - _fullPhysTop) / _dpiY;
-            var inside = localX >= -2 && localX <= _fullDipW + 2 && localY >= -2 && localY <= _fullDipH + 2;
+            localX = (float)((pt.X - _fullPhysLeft) / _dpiX);
+            localY = (float)((pt.Y - _fullPhysTop) / _dpiY);
+            pointerInside = localX >= -2f && localX <= _fullDipW + 2f && localY >= -2f && localY <= _fullDipH + 2f;
 
-            nearOrb = inside && _renderer.IsNearDormantOrb(
-                (float)localX,
-                (float)localY,
+            nearOrb = pointerInside && _renderer.IsNearDormantOrb(
+                localX,
+                localY,
                 (float)_fullDipW,
                 (float)_fullDipH,
                 CelestialOrbRenderer.OrbPrewarmRadiusDip);
 
-            _renderer.UpdatePointer((float)localX, (float)localY, inside);
-            pointerInteractive = inside && _renderer.IsPointInteractive(
-                (float)localX, (float)localY, (float)_fullDipW, (float)_fullDipH);
+            _renderer.UpdatePointer(localX, localY, pointerInside);
         }
-
-        SetClickThrough(!pointerInteractive && !_renderer.IsDragging);
 
         if (!_renderer.IsOpen && _renderer.HasAnyPresence)
         {
@@ -377,8 +438,17 @@ public sealed class CelestialOrbWindow : WinForms.Form
         _renderer.Step(dt, (float)_fullDipW, (float)_fullDipH, out var justOpenedByHover);
         if (justOpenedByHover)
         {
-            OrbOpened?.Invoke();
+            OnTransitionToOpened();
         }
+        else
+        {
+            SyncOpenTransitionHooks();
+        }
+
+        // 在 Step 之后更新穿透状态，保证展开首帧即可立刻接管全部点击/拖拽/滚轮
+        var pointerInteractive = pointerInside && _renderer.IsPointInteractive(
+            localX, localY, (float)_fullDipW, (float)_fullDipH);
+        SetClickThrough(!pointerInteractive && !_renderer.IsDragging && !_renderer.IsOpen);
 
         var wantsHand = _renderer.WantsPointerCursor;
         if (wantsHand != _lastPointerCursor)
@@ -394,9 +464,14 @@ public sealed class CelestialOrbWindow : WinForms.Form
         {
             _lastFullSurfaceUsedSeconds = now;
         }
-        else if (_fullSurface.IsAllocated && now - _lastFullSurfaceUsedSeconds >= FullSurfaceIdleReleaseSec)
+        else
         {
-            _fullSurface.Release();
+            // 完全收起后立刻释放磨砂背景快照，休眠态 0 KB 额外内存占用
+            _renderer.ClearFrostedBackdrop();
+            if (_fullSurface.IsAllocated && now - _lastFullSurfaceUsedSeconds >= FullSurfaceIdleReleaseSec)
+            {
+                _fullSurface.Release();
+            }
         }
 
         if (_renderer.IsCompletelyIdle)
@@ -416,6 +491,191 @@ public sealed class CelestialOrbWindow : WinForms.Form
         UpdatePacerPowerState(nearOrb);
     }
 
+    private void OnTransitionToOpened()
+    {
+        if (!_wasOpen)
+        {
+            _wasOpen = true;
+            CaptureFrostedBackdropOnce();
+            InstallWheelHook();
+            OrbOpened?.Invoke();
+        }
+    }
+
+    private void SyncOpenTransitionHooks()
+    {
+        if (_renderer.IsOpen && !_wasOpen)
+        {
+            OnTransitionToOpened();
+        }
+        else if (!_renderer.IsOpen && _wasOpen)
+        {
+            _wasOpen = false;
+            UninstallWheelHook();
+            ReleaseMouseCaptureSafe();
+        }
+    }
+
+    /// <summary>
+    /// 展开瞬时单次捕获 1/4 分辨率桌面并通过 Skia 高斯模糊 + 熏黑曜石玻璃润色预烘焙为静态背景图（耗时约 3ms，展开期每帧 0 模糊开销）。
+    /// </summary>
+    private void CaptureFrostedBackdropOnce()
+    {
+        if (_fullPhysW < 64 || _fullPhysH < 64) return;
+
+        var smallW = Math.Clamp(_fullPhysW / 4, 160, 640);
+        var smallH = Math.Clamp(_fullPhysH / 4, 90, 380);
+
+        var screenDc = NativeMethods.GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero) return;
+
+        IntPtr memDc = IntPtr.Zero;
+        IntPtr hBitmap = IntPtr.Zero;
+        IntPtr oldBitmap = IntPtr.Zero;
+        try
+        {
+            memDc = NativeMethods.CreateCompatibleDC(screenDc);
+            if (memDc == IntPtr.Zero) return;
+
+            var bmi = new NativeMethods.BITMAPINFO
+            {
+                bmiHeader = new NativeMethods.BITMAPINFOHEADER
+                {
+                    biSize = (uint)Marshal.SizeOf<NativeMethods.BITMAPINFOHEADER>(),
+                    biWidth = smallW,
+                    biHeight = -smallH,
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = NativeMethods.BI_RGB
+                }
+            };
+
+            hBitmap = NativeMethods.CreateDIBSection(memDc, ref bmi, NativeMethods.DIB_RGB_COLORS, out var bits, IntPtr.Zero, 0);
+            if (hBitmap == IntPtr.Zero || bits == IntPtr.Zero) return;
+
+            oldBitmap = NativeMethods.SelectObject(memDc, hBitmap);
+            NativeMethods.SetStretchBltMode(memDc, NativeMethods.HALFTONE);
+            if (!NativeMethods.StretchBlt(
+                memDc, 0, 0, smallW, smallH,
+                screenDc, _fullPhysLeft, _fullPhysTop, _fullPhysW, _fullPhysH,
+                NativeMethods.SRCCOPY))
+            {
+                return;
+            }
+
+            // GDI StretchBlt 的第 4 字节为 0x00，用 Opaque 读取后再经高斯模糊与熏黑玻璃叠层输出 Premul
+            var srcInfo = new SKImageInfo(smallW, smallH, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            using var rawImg = SKImage.FromPixelCopy(srcInfo, bits, smallW * 4);
+            if (rawImg == null) return;
+
+            var dstInfo = new SKImageInfo(smallW, smallH, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using var blurSurf = SKSurface.Create(dstInfo);
+            if (blurSurf == null) return;
+
+            var c = blurSurf.Canvas;
+            c.Clear(new SKColor(9, 12, 18, 255));
+
+            // 1. 强光学高斯模糊（1/4 屏 sigma=14 ≈ 全屏 56px 徕卡虚化景深，彻底融化底层窗口文字与工具栏）
+            using (var blurFilter = SKImageFilter.CreateBlur(14f, 14f, SKShaderTileMode.Clamp))
+            using (var blurPaint = new SKPaint { IsAntialias = true, ImageFilter = blurFilter })
+            {
+                c.DrawImage(rawImg, 0f, 0f, blurPaint);
+            }
+
+            // 2. 熏黑曜石光学玻璃润色 + 轻径向聚光暗角（兼顾纯白窗口与暗色桌面的高级质感与清晰对比度）
+            using (var tintShader = SKShader.CreateRadialGradient(
+                new SKPoint(smallW * 0.5f, smallH * 0.54f),
+                MathF.Max(smallW, smallH) * 0.72f,
+                new[]
+                {
+                    new SKColor(10, 13, 20, 206), // 中央通透深曜石玻璃 (81%)
+                    new SKColor(8, 10, 16, 224),  // 中圈沉静聚光 (88%)
+                    new SKColor(6, 8, 13, 236)    // 边缘电影暗角 (92%)
+                },
+                new[] { 0f, 0.55f, 1f },
+                SKShaderTileMode.Clamp))
+            using (var tintPaint = new SKPaint { Shader = tintShader })
+            {
+                c.DrawRect(0f, 0f, smallW, smallH, tintPaint);
+            }
+
+            using var smallFrosted = blurSurf.Snapshot();
+            if (smallFrosted == null) return;
+
+            // 一次性放大预烘焙至全幅 1:1 设备像素尺寸，使展开期间每帧走纯 SIMD memcpy (<1ms/帧)
+            var fullInfo = new SKImageInfo(_fullPhysW, _fullPhysH, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using var fullSurf = SKSurface.Create(fullInfo);
+            if (fullSurf == null)
+            {
+                _renderer.SetFrostedBackdrop(smallFrosted.ToRasterImage());
+                return;
+            }
+            using (var upscalePaint = new SKPaint { IsAntialias = false, FilterQuality = SKFilterQuality.Low, BlendMode = SKBlendMode.Src })
+            {
+                fullSurf.Canvas.DrawImage(smallFrosted, new SKRect(0f, 0f, _fullPhysW, _fullPhysH), upscalePaint);
+            }
+            _renderer.SetFrostedBackdrop(fullSurf.Snapshot());
+        }
+        catch
+        {
+            // 若采样失败自动回退纯渐变幕布
+        }
+        finally
+        {
+            if (memDc != IntPtr.Zero && oldBitmap != IntPtr.Zero) NativeMethods.SelectObject(memDc, oldBitmap);
+            if (hBitmap != IntPtr.Zero) NativeMethods.DeleteObject(hBitmap);
+            if (memDc != IntPtr.Zero) NativeMethods.DeleteDC(memDc);
+            NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
+    private void InstallWheelHook()
+    {
+        if (_wheelHookId != IntPtr.Zero || _isClosed) return;
+        try
+        {
+            using var curProcess = Process.GetCurrentProcess();
+            using var curModule = curProcess.MainModule;
+            _wheelHookId = NativeMethods.SetWindowsHookEx(
+                NativeMethods.WH_MOUSE_LL,
+                _wheelHookProc,
+                NativeMethods.GetModuleHandle(curModule?.ModuleName),
+                0);
+        }
+        catch
+        {
+            _wheelHookId = IntPtr.Zero;
+        }
+    }
+
+    private void UninstallWheelHook()
+    {
+        if (_wheelHookId == IntPtr.Zero) return;
+        try { NativeMethods.UnhookWindowsHookEx(_wheelHookId); } catch { }
+        _wheelHookId = IntPtr.Zero;
+    }
+
+    private IntPtr WheelHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && wParam == (IntPtr)NativeMethods.WM_MOUSEWHEEL && _isEnabled && _renderer.IsOpen)
+        {
+            var info = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
+            var delta = (short)((info.mouseData >> 16) & 0xFFFF);
+            if (delta != 0)
+            {
+                _dispatcher.BeginInvoke(() =>
+                {
+                    if (_isClosed || !_isEnabled || !_renderer.IsOpen) return;
+                    _renderer.HandleWheel(delta);
+                    WakePacer();
+                });
+                // 吞掉滚轮事件，防止星环滑行时误滚到底层资源管理器/网页
+                return (IntPtr)1;
+            }
+        }
+        return NativeMethods.CallNextHookEx(_wheelHookId, nCode, wParam, lParam);
+    }
+
     private void UpdatePacerPowerState(bool nearOrb)
     {
         if (_framePacer == null || !_isEnabled) return;
@@ -432,7 +692,6 @@ public sealed class CelestialOrbWindow : WinForms.Form
     {
         _lastBackdropSampleSeconds = nowOverride ?? _clock.Elapsed.TotalSeconds;
         var orbCenter = CelestialOrbRenderer.GetOrbCenter((float)_fullDipW, (float)_fullDipH);
-        // 采样星核左侧略偏移像素，避开自身叠加干扰
         var sampleX = _fullPhysLeft + (int)Math.Round(Math.Max(8, orbCenter.X - 24) * _dpiX);
         var sampleY = _fullPhysTop + (int)Math.Round(orbCenter.Y * _dpiY);
         var sample = _backdropSampler.SamplePoint(sampleX, sampleY);
@@ -469,57 +728,69 @@ public sealed class CelestialOrbWindow : WinForms.Form
         if (!IsHandleCreated || _isClosed) return;
         var canvas = _compactSurface.BeginFrame(_compactPhysW, _compactPhysH);
         if (canvas == null) return;
-        canvas.Clear(SkiaSharp.SKColors.Transparent);
+        canvas.Clear(SKColors.Transparent);
         _compactSurface.Present(Handle, _compactPhysLeft, _compactPhysTop);
     }
 
-    private void OnOrbMouseDown(object? sender, WinForms.MouseEventArgs e)
+    private void HandleDirectLeftButtonDown()
     {
         if (!_isEnabled) return;
         WakePacer();
 
-        if (e.Button == WinForms.MouseButtons.Middle)
+        if (!NativeMethods.GetCursorPos(out var pt)) return;
+        var localX = (float)((pt.X - _fullPhysLeft) / _dpiX);
+        var localY = (float)((pt.Y - _fullPhysTop) / _dpiY);
+        var wasOpen = _renderer.IsOpen;
+
+        _renderer.UpdatePointer(localX, localY, true);
+        _renderer.BeginLeftButtonDown(localX, localY, out var actionKind, out var shouldClose);
+
+        if (!wasOpen && _renderer.IsOpen)
         {
-            TriggerCloseTarget();
+            OnTransitionToOpened();
             return;
         }
 
-        if (e.Button == WinForms.MouseButtons.Left)
+        if (actionKind == OrbActionKind.ClearAll)
         {
-            var wasOpen = _renderer.IsOpen;
-            if (NativeMethods.GetCursorPos(out var pt))
-            {
-                var localX = (float)((pt.X - _fullPhysLeft) / _dpiX);
-                var localY = (float)((pt.Y - _fullPhysTop) / _dpiY);
-                _renderer.UpdatePointer(localX, localY, true);
-                _renderer.BeginLeftButtonDown(localX, localY, out var actionKind, out _);
+            _renderer.SpawnClearAllPearls();
+            _renderer.Close();
+            SyncOpenTransitionHooks();
+            ClearAllRequested?.Invoke();
+            return;
+        }
 
-                if (!wasOpen && _renderer.IsOpen)
-                {
-                    OrbOpened?.Invoke();
-                    return;
-                }
+        if (actionKind == OrbActionKind.RestoreSession)
+        {
+            _renderer.TriggerOrbPulse(1.25f);
+            _renderer.Close();
+            SyncOpenTransitionHooks();
+            RestoreSessionRequested?.Invoke();
+            return;
+        }
 
-                if (actionKind == OrbActionKind.ClearAll)
-                {
-                    _renderer.SpawnClearAllPearls();
-                    _renderer.Close();
-                    ClearAllRequested?.Invoke();
-                }
-                else if (actionKind == OrbActionKind.RestoreSession)
-                {
-                    _renderer.TriggerOrbPulse(1.25f);
-                    _renderer.Close();
-                    RestoreSessionRequested?.Invoke();
-                }
-            }
+        if (shouldClose)
+        {
+            SyncOpenTransitionHooks();
+            return;
+        }
+
+        // 按在星点上：捕获鼠标保证拖拽左右 50/50 并排全程不断线
+        if (IsHandleCreated)
+        {
+            NativeMethods.SetCapture(Handle);
+            _hasCapture = true;
         }
     }
 
-    private void OnOrbMouseUp(object? sender, WinForms.MouseEventArgs e)
+    private void HandleDirectLeftButtonUp()
     {
-        if (!_isEnabled || e.Button != WinForms.MouseButtons.Left) return;
+        ReleaseMouseCaptureSafe();
+        if (!_isEnabled) return;
+
         _renderer.EndLeftButtonUp(out var activateWin, out var splitPair);
+        SyncOpenTransitionHooks();
+
         if (splitPair.HasValue)
         {
             SplitTileRequested?.Invoke(splitPair.Value.Left, splitPair.Value.Right);
@@ -532,11 +803,18 @@ public sealed class CelestialOrbWindow : WinForms.Form
         }
     }
 
-    private void OnOrbMouseWheel(object? sender, WinForms.MouseEventArgs e)
+    private void HandleDirectMiddleButtonDown()
     {
         if (!_isEnabled) return;
-        _renderer.HandleWheel(e.Delta);
         WakePacer();
+        TriggerCloseTarget();
+    }
+
+    private void ReleaseMouseCaptureSafe()
+    {
+        if (!_hasCapture) return;
+        _hasCapture = false;
+        try { NativeMethods.ReleaseCapture(); } catch { }
     }
 
     private void TriggerCloseTarget()

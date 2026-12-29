@@ -184,13 +184,19 @@ public sealed class OverlayWindow : WinForms.Form
             return;
         }
 
-        // 高精度硬件节拍器帧回调（零分配 PostMessage，彻底消除无 WPF 窗口时跌落到 28.5fps 顿挫）
+        // 高精度硬件节拍器帧回调（渲染完毕后再释放单帧在途锁，绝不堆积帧消息拖慢输入）
         if (m.Msg == NativeMethods.WM_APP_FRAME_TICK)
         {
-            _framePacer?.AcknowledgeFrame();
-            if (!_isClosed && _isEnabled)
+            try
             {
-                StepAndRenderFrame(_clock.Elapsed.TotalSeconds);
+                if (!_isClosed && _isEnabled)
+                {
+                    StepAndRenderFrame(_clock.Elapsed.TotalSeconds);
+                }
+            }
+            finally
+            {
+                _framePacer?.AcknowledgeFrame();
             }
             m.Result = IntPtr.Zero;
             return;

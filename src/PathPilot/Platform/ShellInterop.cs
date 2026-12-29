@@ -268,8 +268,30 @@ public sealed class ShellInterop : IDisposable
         {
             NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
         }
-        NativeMethods.BringWindowToTop(hwnd);
-        return NativeMethods.SetForegroundWindow(hwnd);
+
+        // 从 WS_EX_NOACTIVATE 悬浮层激活目标资源管理器时，临时挂载前台线程输入队列绕过系统闪烁锁，确保立刻置顶聚焦
+        var fg = NativeMethods.GetForegroundWindow();
+        var curTid = NativeMethods.GetCurrentThreadId();
+        var fgTid = fg != IntPtr.Zero ? NativeMethods.GetWindowThreadProcessId(fg, out _) : 0u;
+        var tgtTid = NativeMethods.GetWindowThreadProcessId(hwnd, out _);
+
+        var attachedFg = false;
+        var attachedTgt = false;
+        try
+        {
+            if (fgTid != 0 && fgTid != curTid)
+                attachedFg = NativeMethods.AttachThreadInput(curTid, fgTid, true);
+            if (tgtTid != 0 && tgtTid != curTid && tgtTid != fgTid)
+                attachedTgt = NativeMethods.AttachThreadInput(curTid, tgtTid, true);
+
+            NativeMethods.BringWindowToTop(hwnd);
+            return NativeMethods.SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attachedTgt) NativeMethods.AttachThreadInput(curTid, tgtTid, false);
+            if (attachedFg) NativeMethods.AttachThreadInput(curTid, fgTid, false);
+        }
     }
 
     public static bool CloseExplorerWindow(IntPtr hwnd)
