@@ -324,11 +324,8 @@ public partial class App : System.Windows.Application
                 var all = _repository.GetActiveRecords(300);
                 var eval = _existenceChecker.Evaluate(all);
 
-                // 仅按精确记录 ID 软删已不存在的普通路径，绝不用前缀删以免波及子目录下的收藏记录！
-                if (eval.MissingNonFavorites.Count > 0)
-                {
-                    _repository.SoftDeleteByIds(eval.MissingNonFavorites.Select(r => r.Id));
-                }
+                // 保留巡检快照，写回时跳过检查期间新收藏或重新访问的路径。
+                _repository.PruneMissingRecords(eval.MissingNonFavorites);
 
                 Dispatcher.BeginInvoke(() =>
                 {

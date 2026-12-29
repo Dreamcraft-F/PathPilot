@@ -1,6 +1,7 @@
 using System.IO;
 using PathPilot.Core.Dwell;
 using PathPilot.Core.Filtering;
+using PathPilot.Core.Validation;
 using PathPilot.Storage;
 using Xunit;
 
@@ -40,6 +41,51 @@ public sealed class StorageAndCaptureTests
             repo.Dispose();
             if (File.Exists(dbPath)) File.Delete(dbPath);
         }
+    }
+
+    [Fact]
+    public void PruneMissingRecords_SkipsPathsFavoritedOrRevisitedSinceScan()
+    {
+        using var repo = new PathRepository(":memory:");
+        repo.Initialize();
+        var starred = repo.UpsertVisit(@"D:\Work\Starred");
+        var revisited = repo.UpsertVisit(@"D:\Work\Revisited");
+        repo.UpsertVisit(@"D:\Work\Missing");
+
+        // 固定巡检结果，在巡检与写回之间插入真实的用户操作，不依赖线程调度或实际盘符。
+        var checker = new PathExistenceChecker(existsCheck: _ => false, isFixedLocalDrive: _ => true);
+        var scan = checker.Evaluate(repo.GetActiveRecords());
+        Assert.Equal(3, scan.MissingNonFavorites.Count);
+        repo.SetFavoriteByPath(starred.DisplayPath, true);
+        repo.UpsertVisit(revisited.DisplayPath, visitTime: revisited.LastVisitUtc);
+
+        var removed = repo.PruneMissingRecords(scan.MissingNonFavorites);
+
+        Assert.Equal(1, removed);
+        var remaining = repo.GetActiveRecords();
+        Assert.Equal(2, remaining.Count);
+        Assert.Contains(remaining, r => r.Id == starred.Id && r.IsFavorite);
+        Assert.Contains(remaining, r => r.Id == revisited.Id && r.VisitCount == 2);
+
+        // 重新巡检后仍然失效的普通路径可以正常清理。
+        var nextScan = checker.Evaluate(remaining);
+        Assert.Equal(1, repo.PruneMissingRecords(nextScan.MissingNonFavorites));
+        Assert.Equal(starred.Id, Assert.Single(repo.GetActiveRecords()).Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SoftDeleteByIds_ExplicitDeleteHonorsClearFavorite(bool clearFavorite)
+    {
+        using var repo = new PathRepository(":memory:");
+        repo.Initialize();
+        var record = repo.UpsertVisit(@"D:\Work\Starred");
+        repo.SetFavoriteByPath(record.DisplayPath, true);
+
+        Assert.Equal(1, repo.SoftDeleteByIds(new[] { record.Id, record.Id }, clearFavorite));
+        Assert.Empty(repo.GetActiveRecords());
+        Assert.Equal(!clearFavorite, repo.UpsertVisit(record.DisplayPath).IsFavorite);
     }
 
     [Fact]

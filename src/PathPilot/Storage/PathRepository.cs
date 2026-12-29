@@ -260,12 +260,22 @@ public sealed class PathRepository : IDisposable
     }
 
     /// <summary>
-    /// 按记录 ID 批量精准软删除（用于后台清理已不存在的普通路径，绝不波及子目录下的收藏记录）。
+    /// 按记录 ID 批量精准软删除，不级联子目录。
     /// </summary>
     public int SoftDeleteByIds(IEnumerable<string> ids, bool clearFavorite = false)
+        => SoftDeleteBatch(ids.Select(id => (id, (int?)null)), clearFavorite);
+
+    /// <summary>
+    /// 巡检期间用户可能收藏或再次访问目录。写回时原子核对收藏状态和访问次数，
+    /// 即使两次访问发生在同一毫秒，也不会用旧快照删除新记录。
+    /// </summary>
+    public int PruneMissingRecords(IEnumerable<PathRecord> missing)
+        => SoftDeleteBatch(missing.Select(r => (r.Id, (int?)r.VisitCount)), clearFavorite: false);
+
+    private int SoftDeleteBatch(IEnumerable<(string Id, int? VisitCount)> candidates, bool clearFavorite)
     {
-        var idList = ids.Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
-        if (idList.Count == 0) return 0;
+        var rows = candidates.Where(r => !string.IsNullOrEmpty(r.Id)).Distinct().ToList();
+        if (rows.Count == 0) return 0;
 
         lock (_sync)
         {
@@ -273,14 +283,20 @@ public sealed class PathRepository : IDisposable
             using var tx = _conn!.BeginTransaction();
             using var cmd = _conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = clearFavorite
-                ? "UPDATE path_records SET is_deleted = 1, is_favorite = 0 WHERE is_deleted = 0 AND id = $id;"
-                : "UPDATE path_records SET is_deleted = 1 WHERE is_deleted = 0 AND id = $id;";
+            cmd.CommandText = """
+                UPDATE path_records
+                SET is_deleted = 1, is_favorite = CASE WHEN $clearFavorite THEN 0 ELSE is_favorite END
+                WHERE id = $id AND is_deleted = 0
+                  AND ($visits IS NULL OR (is_favorite = 0 AND visit_count = $visits));
+                """;
+            cmd.Parameters.AddWithValue("$clearFavorite", clearFavorite);
             var pId = cmd.Parameters.Add("$id", SqliteType.Text);
+            var pVisits = cmd.Parameters.Add("$visits", SqliteType.Integer);
             var affected = 0;
-            foreach (var id in idList)
+            foreach (var (id, visits) in rows)
             {
                 pId.Value = id;
+                pVisits.Value = (object?)visits ?? DBNull.Value;
                 affected += cmd.ExecuteNonQuery();
             }
             tx.Commit();
@@ -340,7 +356,7 @@ public sealed class PathRepository : IDisposable
         var active = GetActiveRecords(1000);
         var checker = new PathExistenceChecker();
         var eval = checker.Evaluate(active);
-        return SoftDeleteByIds(eval.MissingNonFavorites.Select(r => r.Id));
+        return PruneMissingRecords(eval.MissingNonFavorites);
     }
 
     private PathRecord? GetByNormPathLocked(string norm)
