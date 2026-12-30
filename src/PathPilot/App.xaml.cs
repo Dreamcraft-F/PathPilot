@@ -179,6 +179,7 @@ public partial class App : System.Windows.Application
             _explorerMonitor?.NotifyTopLevelWindowShellEvent(hwnd, created);
         _orbWindow.OrbOpened += OnOrbOpened;
         _orbWindow.OpenThisPcRequested += OnOpenThisPcRequested;
+        _orbWindow.LinkDropRequested += OnOrbLinkDropRequested;
         _orbWindow.WindowActivateRequested += OnLiveWindowActivateRequested;
         _orbWindow.WindowCloseRequested += OnLiveWindowCloseRequested;
         _orbWindow.SplitTileRequested += OnLiveSplitTileRequested;
@@ -579,6 +580,23 @@ public partial class App : System.Windows.Application
     private void OnOpenThisPcRequested()
     {
         ShellInterop.OpenThisPc();
+    }
+
+    private void OnOrbLinkDropRequested(ResolvedLocalTarget target, bool openExternal)
+    {
+        if (openExternal && !target.IsDirectory)
+        {
+            ShellInterop.OpenWithDefaultApp(target.FullPath);
+            return;
+        }
+
+        if (target.IsDirectory && _jumpRouter != null)
+        {
+            _ = _jumpRouter.JumpToAsync(target.FullPath);
+            return;
+        }
+
+        ShellInterop.RevealInExplorer(target.FullPath, target.IsDirectory);
     }
 
     private async Task RefreshLiveExplorerAsync(bool includeSnapshots, bool pulseOnChange)

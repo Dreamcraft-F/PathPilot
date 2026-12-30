@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -47,6 +49,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
     private bool _wasOpen;
     private bool _hasCapture;
     private bool _releasingCaptureInternally;
+    private bool _isDraggingLink;
     private bool _isClosed;
     private bool _isEnabled = true;
 
@@ -70,6 +73,7 @@ public sealed class CelestialOrbWindow : WinForms.Form
 
     public event Action? OrbOpened;
     public event Action? OpenThisPcRequested;
+    public event Action<ResolvedLocalTarget, bool>? LinkDropRequested;
     public event Action<IntPtr, bool>? TopLevelShellWindowEvent;
     public event Action<LiveExplorerWindow>? WindowActivateRequested;
     public event Action<LiveExplorerWindow>? WindowCloseRequested;
@@ -103,7 +107,13 @@ public sealed class CelestialOrbWindow : WinForms.Form
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = WinForms.FormStartPosition.Manual;
+        AllowDrop = true;
         Size = new System.Drawing.Size(1, 1);
+
+        DragEnter += OnLinkDragEnterOrOver;
+        DragOver += OnLinkDragEnterOrOver;
+        DragLeave += OnLinkDragLeave;
+        DragDrop += OnLinkDragDrop;
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -315,6 +325,8 @@ public sealed class CelestialOrbWindow : WinForms.Form
         {
             _renderer.Close();
             _wasOpen = false;
+            _isDraggingLink = false;
+            _renderer.ClearLinkDropPreview();
             UninstallWheelHook();
             ReleaseMouseCaptureSafe();
             _renderer.ClearFrostedBackdrop();
@@ -541,11 +553,18 @@ public sealed class CelestialOrbWindow : WinForms.Form
         var pointerInside = false;
         float localX = -999f, localY = -999f;
 
-        var anyMouseBtn =
-            (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0 ||
+        var leftBtnDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
+        var anyMouseBtn = leftBtnDown ||
             (NativeMethods.GetAsyncKeyState(NativeMethods.VK_RBUTTON) & 0x8000) != 0;
         var sysDrag = anyMouseBtn && NativeMethods.IsSystemDragInProgress();
         var wakeSuppressed = IsWakeSuppressed?.Invoke() == true;
+
+        // 若外部拖拽被 Esc 取消未触发 DragLeave，自动清理链接拖放提示防粘连
+        if (!anyMouseBtn && !sysDrag && _isDraggingLink)
+        {
+            _isDraggingLink = false;
+            _renderer.ClearLinkDropPreview();
+        }
 
         if (NativeMethods.GetCursorPos(out var pt) && _fullDipW > 1 && _fullDipH > 1)
         {
@@ -553,12 +572,14 @@ public sealed class CelestialOrbWindow : WinForms.Form
             localY = (float)((pt.Y - _fullPhysTop) / _dpiY);
             pointerInside = localX >= -2f && localX <= _fullDipW + 2f && localY >= -2f && localY <= _fullDipH + 2f;
 
-            nearOrb = pointerInside && !anyMouseBtn && !wakeSuppressed && _renderer.IsNearDormantOrb(
+            // Chromium / Electron 拖起蓝色链接时未必创建 SysDragImage，因此左键按住靠近星核同样预热以接住 OLE DragEnter
+            var wakeRadius = (sysDrag || leftBtnDown) ? CelestialOrbRenderer.OrbLinkDropRadiusDip : CelestialOrbRenderer.OrbPrewarmRadiusDip;
+            nearOrb = pointerInside && (!anyMouseBtn || leftBtnDown || sysDrag) && !wakeSuppressed && _renderer.IsNearDormantOrb(
                 localX,
                 localY,
                 (float)_fullDipW,
                 (float)_fullDipH,
-                CelestialOrbRenderer.OrbPrewarmRadiusDip);
+                wakeRadius);
 
             _renderer.UpdatePointer(localX, localY, pointerInside, anyMouseBtn, sysDrag, wakeSuppressed);
         }
@@ -593,10 +614,10 @@ public sealed class CelestialOrbWindow : WinForms.Form
             SyncOpenTransitionHooks();
         }
 
-        // 在 Step 之后更新穿透状态，保证展开首帧即可立刻接管全部点击/拖拽/滚轮
+        // 在 Step 之后更新穿透状态，保证展开首帧或拖入本地链接靠近星核时立刻接管鼠标与 OLE 拖放
         var pointerInteractive = pointerInside && _renderer.IsPointInteractive(
             localX, localY, (float)_fullDipW, (float)_fullDipH);
-        SetClickThrough(!pointerInteractive && !_renderer.IsDragging && !_renderer.IsOpen);
+        SetClickThrough(!pointerInteractive && !_renderer.IsDragging && !_renderer.IsOpen && !_isDraggingLink);
 
         var nextCursorMode = _renderer.IsDragging ? 2 : (_renderer.WantsPointerCursor ? 1 : 0);
         if (nextCursorMode != _cursorMode)
@@ -1055,5 +1076,112 @@ public sealed class CelestialOrbWindow : WinForms.Form
         _renderer.SpawnReturnPearlToCenter(ox, oy);
         WindowCloseRequested?.Invoke(target);
         WakePacer();
+    }
+
+    private void OnLinkDragEnterOrOver(object? sender, WinForms.DragEventArgs e)
+    {
+        if (!_isEnabled || _renderer.IsOpen || e.Data == null)
+        {
+            e.Effect = WinForms.DragDropEffects.None;
+            return;
+        }
+
+        var resolved = TryExtractDroppedLocalTarget(e.Data);
+        if (!resolved.HasValue)
+        {
+            _isDraggingLink = false;
+            _renderer.ClearLinkDropPreview();
+            e.Effect = WinForms.DragDropEffects.None;
+            return;
+        }
+
+        _isDraggingLink = true;
+        _wasStaticEmptyPresented = false;
+        var openExternal = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_CONTROL) & 0x8000) != 0;
+        _renderer.SetLinkDropPreview(resolved.Value.DisplayName, resolved.Value.IsDirectory, openExternal);
+        e.Effect = ChooseAllowedDropEffect(e.AllowedEffect);
+        WakePacer();
+    }
+
+    private static WinForms.DragDropEffects ChooseAllowedDropEffect(WinForms.DragDropEffects allowed)
+    {
+        if ((allowed & WinForms.DragDropEffects.Link) != 0) return WinForms.DragDropEffects.Link;
+        if ((allowed & WinForms.DragDropEffects.Copy) != 0) return WinForms.DragDropEffects.Copy;
+        if ((allowed & WinForms.DragDropEffects.Move) != 0) return WinForms.DragDropEffects.Move;
+        return WinForms.DragDropEffects.None;
+    }
+
+    private void OnLinkDragLeave(object? sender, EventArgs e)
+    {
+        _isDraggingLink = false;
+        _renderer.ClearLinkDropPreview();
+        WakePacer();
+    }
+
+    private void OnLinkDragDrop(object? sender, WinForms.DragEventArgs e)
+    {
+        _isDraggingLink = false;
+        _renderer.ClearLinkDropPreview();
+
+        if (!_isEnabled || e.Data == null) return;
+        var resolved = TryExtractDroppedLocalTarget(e.Data);
+        if (!resolved.HasValue) return;
+
+        var openExternal = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_CONTROL) & 0x8000) != 0;
+        _renderer.SuppressHoverWakeUntilPointerLeaves();
+        _renderer.TriggerOrbPulse(1.2f);
+        LinkDropRequested?.Invoke(resolved.Value, openExternal);
+        WakePacer();
+    }
+
+    private static ResolvedLocalTarget? TryExtractDroppedLocalTarget(WinForms.IDataObject data)
+    {
+        // 1. Chromium / Electron 蓝色链接标准 OLE 格式：UniformResourceLocatorW (UTF-16LE)
+        if (data.GetDataPresent("UniformResourceLocatorW"))
+        {
+            var raw = data.GetData("UniformResourceLocatorW");
+            var url = raw as string ?? LocalLinkParser.DecodeNullTerminatedString(raw as Stream, Encoding.Unicode);
+            var res = LocalLinkParser.TryResolveFromText(url);
+            if (res.HasValue) return res;
+        }
+
+        // 2. UniformResourceLocator / text/uri-list (Electron / Chromium 常用)
+        foreach (var fmt in new[] { "UniformResourceLocator", "text/uri-list", "application/vnd.code.uri-list" })
+        {
+            if (!data.GetDataPresent(fmt)) continue;
+            var raw = data.GetData(fmt);
+            var url = raw as string ?? LocalLinkParser.DecodeNullTerminatedString(raw as Stream, Encoding.UTF8);
+            var res = LocalLinkParser.TryResolveFromText(url);
+            if (res.HasValue) return res;
+        }
+
+        // 3. 纯文本路径 / file:/// 链接
+        if (data.GetDataPresent(WinForms.DataFormats.UnicodeText))
+        {
+            var res = LocalLinkParser.TryResolveFromText(data.GetData(WinForms.DataFormats.UnicodeText) as string);
+            if (res.HasValue) return res;
+        }
+        if (data.GetDataPresent(WinForms.DataFormats.Text))
+        {
+            var res = LocalLinkParser.TryResolveFromText(data.GetData(WinForms.DataFormats.Text) as string);
+            if (res.HasValue) return res;
+        }
+
+        // 4. HTML Format（当纯文本只含展示名如 OverlayWindow.cs 时，真实 href="file:///..." 藏在 HTML 片段里）
+        if (data.GetDataPresent(WinForms.DataFormats.Html))
+        {
+            var res = LocalLinkParser.TryResolveFromHtml(data.GetData(WinForms.DataFormats.Html) as string);
+            if (res.HasValue) return res;
+        }
+
+        // 5. FileDrop 单文件/目录兜底
+        if (data.GetDataPresent(WinForms.DataFormats.FileDrop) &&
+            data.GetData(WinForms.DataFormats.FileDrop) is string[] files &&
+            files.Length == 1)
+        {
+            return LocalLinkParser.TryResolveFromText(files[0]);
+        }
+
+        return null;
     }
 }

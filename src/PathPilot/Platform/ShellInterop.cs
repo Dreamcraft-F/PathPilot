@@ -351,6 +351,52 @@ public sealed class ShellInterop : IDisposable
     }
 
     /// <summary>
+    /// 在 Windows 资源管理器中打开所在文件夹并精准高亮选中目标文件（若目标为文件夹则直接打开）。
+    /// </summary>
+    public static bool RevealInExplorer(string fullPath, bool isDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return false;
+        try
+        {
+            var args = isDirectory
+                ? $"\"{fullPath}\""
+                : $"/select,\"{fullPath}\"";
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = args,
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 使用系统默认外部关联程序直接打开本地文件（如 Typora / 图片查看器 / PDF 阅读器）。
+    /// </summary>
+    public static bool OpenWithDefaultApp(string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return false;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = fullPath,
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 将两个资源管理器窗口在当前显示器工作区内严丝合缝左右 50% / 50% 并排，
     /// 通过 HWND_TOPMOST -> HWND_NOTOPMOST 无锁 Z 序提升确保双窗 100% 同时浮至最前不被浏览器/IDE 盖住。
     /// </summary>

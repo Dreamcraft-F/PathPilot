@@ -402,5 +402,76 @@ public sealed class LiveExplorerAndSessionTests
         renderer.UpdatePointer(80f, 80f, inside: true);
         for (var i = 0; i < 20; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
         Assert.False(renderer.IsOpen);
+
+        // 4. 链接拖放松手后光标仍停在星核上：绝不立刻悬停弹出大星环遮挡刚打开的资源管理器；离开再回后才恢复正常展开
+        renderer.UpdatePointer(orbPos.X, orbPos.Y, inside: true);
+        renderer.SuppressHoverWakeUntilPointerLeaves();
+        for (var i = 0; i < 30; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        Assert.False(renderer.IsOpen);
+
+        renderer.UpdatePointer(800f, 500f, inside: true);
+        renderer.Step(1f / 60f, 1440f, 900f, out _);
+        renderer.UpdatePointer(orbPos.X, orbPos.Y, inside: true);
+        for (var i = 0; i < 20; i++) renderer.Step(1f / 60f, 1440f, 900f, out _);
+        Assert.True(renderer.IsOpen);
+    }
+
+    [Fact]
+    public void LocalLinkParser_ExtractsFileUrisHtmlHrefsAndStripsFragments_WhileRejectingWebUrls()
+    {
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            @"D:\Workspace\Projects\PathPilot\OverlayWindow.cs",
+            @"D:\工作区\设计 笔记\复盘.md"
+        };
+        var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            @"D:\Workspace\Projects\PathPilot"
+        };
+
+        bool HasFile(string p) => files.Contains(p);
+        bool HasDir(string p) => dirs.Contains(p);
+
+        // 1. 标准 file:/// + 行号片段 #L10-L20（以及 Antigravity/VSCode 盘符冒号编码 %3A）
+        var r1 = LocalLinkParser.TryResolveFromText(
+            "file:///d:/Workspace/Projects/PathPilot/OverlayWindow.cs#L10-L20",
+            HasFile, HasDir);
+        Assert.True(r1.HasValue);
+        Assert.False(r1!.Value.IsDirectory);
+        Assert.Equal("OverlayWindow.cs", r1.Value.DisplayName);
+
+        var r1EncodedColon = LocalLinkParser.TryResolveFromText(
+            "file:///d%3A/Workspace/Projects/PathPilot/OverlayWindow.cs#L10-L20",
+            HasFile, HasDir);
+        Assert.True(r1EncodedColon.HasValue);
+        Assert.Equal(@"D:\Workspace\Projects\PathPilot\OverlayWindow.cs", r1EncodedColon!.Value.FullPath, ignoreCase: true);
+
+        // 2. URL 编码中文与空格
+        var r2 = LocalLinkParser.TryResolveFromText(
+            "file:///D:/%E5%B7%A5%E4%BD%9C%E5%8C%BA/%E8%AE%BE%E8%AE%A1%20%E7%AC%94%E8%AE%B0/%E5%A4%8D%E7%9B%98.md",
+            HasFile, HasDir);
+        Assert.True(r2.HasValue);
+        Assert.Equal(@"D:\工作区\设计 笔记\复盘.md", r2!.Value.FullPath);
+
+        // 3. Chromium HTML 拖拽片段中的 <a href="file:///...">
+        var html = "Version:0.9\r\n<!--StartFragment--><a href=\"file:///d:/Workspace/Projects/PathPilot/OverlayWindow.cs#L55\">OverlayWindow.cs</a><!--EndFragment-->";
+        var r3 = LocalLinkParser.TryResolveFromHtml(html, HasFile, HasDir);
+        Assert.True(r3.HasValue);
+        Assert.Equal("OverlayWindow.cs", r3!.Value.DisplayName);
+
+        // 4. 目录链接与 IDE 自定义协议 vscode://file/...
+        var r4 = LocalLinkParser.TryResolveFromText("vscode://file/d:/Workspace/Projects/PathPilot", HasFile, HasDir);
+        Assert.True(r4.HasValue);
+        Assert.True(r4!.Value.IsDirectory);
+        Assert.Equal("PathPilot", r4.Value.DisplayName);
+
+        // 5. 纯路径带 :行号:列号 后缀
+        var r5 = LocalLinkParser.TryResolveFromText(@"D:\Workspace\Projects\PathPilot\OverlayWindow.cs:142:8", HasFile, HasDir);
+        Assert.True(r5.HasValue);
+        Assert.Equal("OverlayWindow.cs", r5!.Value.DisplayName);
+
+        // 6. 严禁接收网页链接或不存在的路径
+        Assert.Null(LocalLinkParser.TryResolveFromText("https://github.com/Dreamcraft-F/PathPilot", HasFile, HasDir));
+        Assert.Null(LocalLinkParser.TryResolveFromText("file:///d:/DoesNotExist/nope.txt", HasFile, HasDir));
     }
 }

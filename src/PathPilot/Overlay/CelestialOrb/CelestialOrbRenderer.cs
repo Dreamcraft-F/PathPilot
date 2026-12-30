@@ -23,6 +23,7 @@ public sealed class CelestialOrbRenderer : IDisposable
     public const float OrbBottomInsetDip = 34f;
     public const float OrbWakeRadiusDip = 24f;
     public const float OrbPrewarmRadiusDip = 44f;
+    public const float OrbLinkDropRadiusDip = 48f;
 
     private const float BaseOrbitOffset = MathF.PI * 0.5f - 0.12f;
     private const float HoverWakeDwellSec = 0.085f;
@@ -164,6 +165,7 @@ public sealed class CelestialOrbRenderer : IDisposable
     private float _time;
     private float _orbPulse;
     private float _hoverWakeDwell;
+    private bool _suppressHoverWakeUntilLeave;
     private bool _hasEnteredMainArena;
     private bool _hasSeenPointerInside;
     private float _openElapsedSec;
@@ -195,6 +197,7 @@ public sealed class CelestialOrbRenderer : IDisposable
 
     private string _whisperText = string.Empty;
     private float _whisperAlpha;
+    private string? _linkDropLabel;
     private float _lastW = 1440f;
     private float _lastH = 900f;
 
@@ -209,6 +212,7 @@ public sealed class CelestialOrbRenderer : IDisposable
     public bool HasAnyPresence => true; // 0 窗口时保留静默空星核（0 卫星、点击开此电脑）
     public bool IsDragging => _dragActive;
     public bool HasPendingDrag => _draggingWinKey != null;
+    public bool HasLinkDropPreview => !string.IsNullOrEmpty(_linkDropLabel);
     public bool WantsPointerCursor =>
         _hoveredWinKey != null ||
         _hoveredStage ||
@@ -219,13 +223,15 @@ public sealed class CelestialOrbRenderer : IDisposable
         _isOpen ||
         _expandSpring.Val > 0.015f ||
         _returnPearls.Count > 0 ||
-        _whisperAlpha > 0.01f;
+        _whisperAlpha > 0.01f ||
+        HasLinkDropPreview;
 
     public bool HasActiveAnimation =>
         _isOpen ||
         _expandSpring.Val > 0.015f ||
         _returnPearls.Count > 0 ||
         _orbPulse > 0.01f ||
+        HasLinkDropPreview ||
         MathF.Abs(_expandSpring.Vel) > 0.005f ||
         MathF.Abs(_orbitRotation.Vel) > 0.005f;
 
@@ -386,6 +392,24 @@ public sealed class CelestialOrbRenderer : IDisposable
         _whisperAlpha = 1.45f;
     }
 
+    public void SetLinkDropPreview(string displayName, bool isDirectory, bool openExternal)
+    {
+        var verb = openExternal && !isDirectory ? "外部打开" : (isDirectory ? "打开" : "定位");
+        var shortName = displayName.Length > 28 ? displayName[..27] + "…" : displayName;
+        _linkDropLabel = $"{verb} · {shortName}";
+    }
+
+    public void ClearLinkDropPreview()
+    {
+        _linkDropLabel = null;
+    }
+
+    public void SuppressHoverWakeUntilPointerLeaves()
+    {
+        _suppressHoverWakeUntilLeave = true;
+        _hoverWakeDwell = 0f;
+    }
+
     public void UpdatePointer(float x, float y, bool inside, bool mouseButtonDown = false, bool systemDragActive = false, bool wakeSuppressed = false)
     {
         _mouseX = x;
@@ -440,6 +464,10 @@ public sealed class CelestialOrbRenderer : IDisposable
     public bool IsPointInteractive(float x, float y, float width, float height)
     {
         if (_isOpen || _expandSpring.Val > 0.12f) return true;
+        if (HasLinkDropPreview || _systemDragActive || _mouseButtonDown)
+        {
+            return IsNearDormantOrb(x, y, width, height, _systemDragActive || HasLinkDropPreview ? OrbLinkDropRadiusDip : 36f);
+        }
         return HasAnyPresence && IsNearDormantOrb(x, y, width, height, OrbWakeRadiusDip);
     }
 
@@ -630,8 +658,13 @@ public sealed class CelestialOrbRenderer : IDisposable
         _gazeX.Step(90f, 12f, dt);
         _gazeY.Step(90f, 12f, dt);
 
-        // 无论 0 窗还是多窗，鼠标轻驻星核均顺滑展开 3D 星环（0 窗时展现纯净空星环 + 中央「打开此电脑」，消除“以为卡死”的错觉）
-        if (!_isOpen && _mouseIn && !_mouseButtonDown && !_systemDragActive && !_wakeSuppressed && distOrb < OrbWakeRadiusDip)
+        if (_suppressHoverWakeUntilLeave && (!_mouseIn || distOrb > OrbWakeRadiusDip + 8f))
+        {
+            _suppressHoverWakeUntilLeave = false;
+        }
+
+        // 无论 0 窗还是多窗，鼠标轻驻星核均顺滑展开 3D 星环（0 窗时展现纯净空星环 + 中央「打开此电脑」；刚完成链接拖放后需离开再回才重新悬停展开）
+        if (!_isOpen && !_suppressHoverWakeUntilLeave && _mouseIn && !_mouseButtonDown && !_systemDragActive && !_wakeSuppressed && distOrb < OrbWakeRadiusDip)
         {
             _hoverWakeDwell += dt;
             if (_hoverWakeDwell >= HoverWakeDwellSec)
@@ -955,31 +988,34 @@ public sealed class CelestialOrbRenderer : IDisposable
         if (fade <= 0.01f) return;
 
         var hasOpen = _windows.Count > 0;
+        var hasLinkDrop = HasLinkDropPreview;
         var orb = GetOrbCenter(width, height);
         var hoverEmpty = !hasOpen && _mouseIn && IsNearDormantOrb(_mouseX, _mouseY, width, height, OrbWakeRadiusDip);
 
-        // 0 窗口态：保留沉静空星核（0 卫星、42% 柔和存在感，悬停微亮），点击可直达「此电脑」
-        var cx = orb.X + (hasOpen || hoverEmpty ? _gazeX.Val : 0f);
-        var cy = orb.Y + (hasOpen || hoverEmpty ? _gazeY.Val : 0f);
-        var breath = hasOpen ? MathF.Sin(_time * 1.5f) * 0.8f : 0f;
-        var pulse = _orbPulse;
+        // 0 窗口态：保留沉静空星核（0 卫星、42% 柔和存在感，悬停微亮）；拖入本地链接时点亮琥珀磁吸态
+        var cx = orb.X + (hasOpen || hoverEmpty || hasLinkDrop ? _gazeX.Val : 0f);
+        var cy = orb.Y + (hasOpen || hoverEmpty || hasLinkDrop ? _gazeY.Val : 0f);
+        var breath = (hasOpen || hasLinkDrop) ? MathF.Sin(_time * (hasLinkDrop ? 3.2f : 1.5f)) * 0.8f : 0f;
+        var pulse = _orbPulse + (hasLinkDrop ? 0.55f : 0f);
         const float tiltDeg = -25.2f;
         var rx = (hasOpen ? 14.5f : 13.0f) + breath + pulse * 6f;
         var ry = (hasOpen ? 7.2f : 6.4f) + breath * 0.35f + pulse * 3f;
-        var presenceScale = hasOpen ? 1.0f : (hoverEmpty ? 0.78f : 0.48f);
+        var presenceScale = (hasOpen || hasLinkDrop) ? 1.0f : (hoverEmpty ? 0.78f : 0.48f);
 
-        // 铺设肉眼不可见的 alpha=1 圆形点击承接区（确保点空星环中间透明区域也能 100% 触发左键打开此电脑）
+        // 铺设肉眼不可见的 alpha=1 圆形承接区（确保点击与 Chromium/Explorer OLE 拖拽 100% 精准命中）
         _fillPaint.Color = new SKColor(0, 0, 0, 1);
-        canvas.DrawCircle(cx, cy, OrbWakeRadiusDip, _fillPaint);
+        var catchR = (_systemDragActive || hasLinkDrop) ? OrbLinkDropRadiusDip : (_mouseButtonDown ? 36f : OrbWakeRadiusDip);
+        canvas.DrawCircle(cx, cy, catchR, _fillPaint);
 
-        var haloR = (hasOpen ? 18f : 15f) + pulse * 12f;
+        var haloCol = hasLinkDrop ? theme.Accent : theme.Tint;
+        var haloR = (hasOpen || hasLinkDrop ? 18f : 15f) + pulse * 12f;
         using (var haloShader = SKShader.CreateRadialGradient(
             new SKPoint(cx, cy),
             haloR,
             new[]
             {
-                WithAlpha(theme.Tint, ((theme.Dark ? 0.24f : 0.16f) * presenceScale + pulse * 0.22f) * fade),
-                WithAlpha(theme.Tint, 0f)
+                WithAlpha(haloCol, ((theme.Dark ? 0.24f : 0.16f) * presenceScale + pulse * 0.24f) * fade),
+                WithAlpha(haloCol, 0f)
             },
             new[] { 0f, 1f },
             SKShaderTileMode.Clamp))
@@ -994,20 +1030,21 @@ public sealed class CelestialOrbRenderer : IDisposable
         canvas.RotateDegrees(tiltDeg);
 
         var ovalRect = new SKRect(-rx, -ry, rx, ry);
+        var ringCol = hasLinkDrop ? theme.Accent : theme.Tint;
 
         // 后半环
-        _strokePaint.Color = WithAlpha(theme.Tint, (theme.Dark ? 0.20f : 0.28f) * presenceScale * fade);
-        _strokePaint.StrokeWidth = 0.85f;
+        _strokePaint.Color = WithAlpha(ringCol, (theme.Dark ? 0.24f : 0.32f) * presenceScale * fade);
+        _strokePaint.StrokeWidth = hasLinkDrop ? 1.15f : 0.85f;
         _strokePaint.StrokeCap = SKStrokeCap.Butt;
         canvas.DrawArc(ovalRect, 180f, 180f, false, _strokePaint);
 
         // 中心光核
-        _fillPaint.Color = WithAlpha(theme.Primary, (hasOpen ? 0.90f : (hoverEmpty ? 0.78f : 0.56f)) * fade);
-        canvas.DrawCircle(0f, 0f, (hasOpen ? 2.4f : 2.0f) + (hasOpen ? MathF.Sin(_time * 2.0f) * 0.28f : 0f) + pulse * 1.1f, _fillPaint);
+        _fillPaint.Color = WithAlpha(hasLinkDrop ? theme.Accent : theme.Primary, (hasOpen || hasLinkDrop ? 0.92f : (hoverEmpty ? 0.78f : 0.56f)) * fade);
+        canvas.DrawCircle(0f, 0f, (hasOpen || hasLinkDrop ? 2.5f : 2.0f) + (hasOpen ? MathF.Sin(_time * 2.0f) * 0.28f : 0f) + pulse * 1.1f, _fillPaint);
 
         // 前半环
-        _strokePaint.Color = WithAlpha(theme.Tint, (theme.Dark ? 0.52f : 0.66f) * presenceScale * fade);
-        _strokePaint.StrokeWidth = 1.0f;
+        _strokePaint.Color = WithAlpha(ringCol, (theme.Dark ? 0.62f : 0.74f) * presenceScale * fade);
+        _strokePaint.StrokeWidth = hasLinkDrop ? 1.35f : 1.0f;
         canvas.DrawArc(ovalRect, 0f, 180f, false, _strokePaint);
 
         // 环绕微卫星（0 窗口时为 0 颗；1..6 窗口时等量显示琥珀微卫星）
@@ -1029,6 +1066,37 @@ public sealed class CelestialOrbRenderer : IDisposable
         }
 
         canvas.Restore();
+
+        // 拖入本地蓝色链接时，在星核左侧浮出单行极简提示（无重框，柔和羽化衬底保证深浅底均清晰可读）
+        if (hasLinkDrop && !string.IsNullOrEmpty(_linkDropLabel))
+        {
+            var labelText = _linkDropLabel!;
+            var tw = MeasureText(_fontAction, labelText);
+            var lx = cx - 26f;
+            var ly = cy;
+            var padX = 14f;
+            var bgRect = new SKRect(lx - tw - padX, ly - 14f, lx + 8f, ly + 14f);
+            using (var pillShader = SKShader.CreateLinearGradient(
+                new SKPoint(bgRect.Left, ly),
+                new SKPoint(bgRect.Right, ly),
+                new[]
+                {
+                    WithAlpha(theme.Veil, 0f),
+                    WithAlpha(theme.Veil, theme.Dark ? 0.78f : 0.84f),
+                    WithAlpha(theme.Veil, theme.Dark ? 0.78f : 0.84f),
+                    WithAlpha(theme.Veil, 0f)
+                },
+                new[] { 0f, 0.14f, 0.88f, 1f },
+                SKShaderTileMode.Clamp))
+            {
+                _fillPaint.Shader = pillShader;
+                canvas.DrawRect(bgRect, _fillPaint);
+                _fillPaint.Shader = null;
+            }
+
+            _textPaint.Color = WithAlpha(theme.Accent, 0.96f * fade);
+            DrawTextAligned(canvas, labelText, lx, ly, _fontAction, _textPaint, SKTextAlign.Right);
+        }
     }
 
     private void RenderGrand3DOrbit(SKCanvas canvas, OrbTheme theme, float exp, float width, float height)
