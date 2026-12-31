@@ -1089,8 +1089,8 @@ export class FluidWaveEngine {
       vis.x += (targetX - vis.x) * lerp;
       vis.y += (targetY - vis.y) * lerp;
 
-      const dimOthers = this.activeKey !== null && !isActive ? 0.36 : 1.0;
-      const targetAlpha = Math.min(1, exp) * entry.edgeFade * dimOthers;
+      // 非选中主节点本身已使用 Muted 柔和色，悬停其他节点时不再二次压暗，保持全局清晰可读
+      const targetAlpha = Math.min(1, exp) * entry.edgeFade;
       vis.alpha += (targetAlpha - vis.alpha) * lerp;
       const alpha = Math.max(0, Math.min(1, vis.alpha));
 

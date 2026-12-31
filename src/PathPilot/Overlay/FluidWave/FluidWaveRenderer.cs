@@ -1187,9 +1187,9 @@ public sealed class FluidWaveRenderer : IOverlayRenderer
             vis.X += (targetX - vis.X) * lerp;
             vis.Y += (targetY - vis.Y) * lerp;
 
-            var dimOthers = _activeKey != null && !isActive ? 0.36f : 1.0f;
+            // 非选中主节点本身已使用 Muted 柔和色，悬停其他节点时不再二次压暗，确保余光扫视清晰稳重
             var missingDim = entry.Node.IsMissing ? 0.56f : 1.0f;
-            var targetAlpha = Math.Min(1f, exp) * entry.EdgeFade * dimOthers * missingDim;
+            var targetAlpha = Math.Min(1f, exp) * entry.EdgeFade * missingDim;
             vis.Alpha += (targetAlpha - vis.Alpha) * lerp;
             var alpha = Math.Clamp(vis.Alpha, 0f, 1f);
 
